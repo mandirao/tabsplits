@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as schema from "../shared/schema";
-import { receipts, receiptItems, receiptPeople, payments, people, numericStringSchema, type Receipt, type ReceiptItem } from "../shared/schema";
+import { receipts, receiptItems, receiptPeople, payments, people, users, numericStringSchema, type Person, type Receipt, type ReceiptItem } from "../shared/schema";
 
 // Multi-statement receipt writes that must succeed or fail as a unit. They take
 // the database handle as a parameter (rather than importing ./db) so tests can
@@ -172,6 +172,38 @@ export async function mergeDiners(database: Database, userId: string, fromId: st
       venmoUsername: into.venmoUsername ?? from.venmoUsername,
       archivedAt: null,
     }).where(eq(people.id, intoId));
+    // Merging away your own diner record moves the account's link with it.
+    await tx.update(users).set({ selfPersonId: intoId }).where(and(eq(users.id, userId), eq(users.selfPersonId, fromId)));
     await tx.delete(people).where(eq(people.id, fromId));
+  });
+}
+
+/**
+ * The account holder's own diner record, linked to the account once so it
+ * survives renames. First time (or if that record was deleted): a saved diner
+ * with the account's name, else a new one. An archived one is restored, since
+ * it's you.
+ */
+export async function resolveSelfPerson(database: Database, userId: string): Promise<Person> {
+  return database.transaction(async tx => {
+    const [user] = await tx.select().from(users).where(eq(users.id, userId));
+    if (!user) throw new Error("User not found");
+
+    if (user.selfPersonId) {
+      const [linked] = await tx.select().from(people)
+        .where(and(eq(people.id, user.selfPersonId), eq(people.userId, userId)));
+      if (linked) {
+        if (!linked.archivedAt) return linked;
+        const [restored] = await tx.update(people).set({ archivedAt: null }).where(eq(people.id, linked.id)).returning();
+        return restored;
+      }
+    }
+
+    const name = user.name.trim().toLowerCase();
+    const mine = await tx.select().from(people).where(eq(people.userId, userId));
+    const match = mine.find(p => !p.archivedAt && p.name.trim().toLowerCase() === name);
+    const self = match ?? (await tx.insert(people).values({ userId, name: user.name.trim(), isRegular: 1 }).returning())[0];
+    await tx.update(users).set({ selfPersonId: self.id }).where(eq(users.id, userId));
+    return self;
   });
 }

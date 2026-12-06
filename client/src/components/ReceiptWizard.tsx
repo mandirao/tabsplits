@@ -11,7 +11,7 @@ import DinersStep, { contactsSupported, pickContacts, type RankedPerson } from "
 import TipCalculator from "@/components/TipCalculator";
 import { apiRequest } from "@/lib/queryClient";
 import { SCAN_JPEG_QUALITY, scanImageScale, trySessionStore } from "@/lib/imageUtils";
-import { useAuth } from "@/hooks/useAuth";
+import { useSelfPerson } from "@/hooks/useSelfPerson";
 import { useToast } from "@/hooks/use-toast";
 import { useUpload } from "@/hooks/use-upload";
 import {
@@ -92,7 +92,7 @@ interface ReceiptWizardProps {
 export default function ReceiptWizard({ open, onClose, initialReceiptId }: ReceiptWizardProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const selfPerson = useSelfPerson();
   const { uploadFile } = useUpload();
 
   const [step, setStep] = useState(0);
@@ -214,7 +214,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     enabled: !!receiptId,
   });
 
-  const { data: receiptPeople = [] } = useQuery<Person[]>({
+  const { data: receiptPeople = [], isSuccess: receiptPeopleLoaded } = useQuery<Person[]>({
     queryKey: ["/api/receipts", receiptId, "people"],
     queryFn: () => apiRequest(`/api/receipts/${receiptId}/people`, "GET"),
     enabled: !!receiptId,
@@ -450,26 +450,15 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receiptId, items.length]);
 
-  // Auto-add the logged-in user when entering the Add Diners step
+  // Auto-add the organizer (their own linked diner record) when entering the Add Diners step
   useEffect(() => {
-    if (step !== 2 || !receiptId || !user || selfAddedRef.current) return;
-    // Wait until people data has loaded
-    if (!allPeople) return;
+    if (step !== 2 || !receiptId || !selfPerson || !receiptPeopleLoaded || selfAddedRef.current) return;
     selfAddedRef.current = true;
-    const alreadyOnTab = receiptPeople.some(
-      p => p.name.trim().toLowerCase() === user.name.trim().toLowerCase()
-    );
-    if (alreadyOnTab) return;
-    const existing = allPeople.find(
-      p => p.name.trim().toLowerCase() === user.name.trim().toLowerCase()
-    );
-    if (existing) {
-      addExistingToReceipt(existing.id);
-    } else {
-      addPersonMutation.mutate({ name: user.name });
-    }
+    if (receiptPeople.some(p => p.id === selfPerson.id)) return;
+    addExistingToReceipt(selfPerson.id).then(() =>
+      queryClient.invalidateQueries({ queryKey: ["/api/people"] }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, receiptId, user, receiptPeople.length, allPeople.length]);
+  }, [step, receiptId, selfPerson?.id, receiptPeopleLoaded]);
 
   // ─── Step 2: Diners ───────────────────────────────────────────────────────
   const addPersonMutation = useMutation({
@@ -669,10 +658,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   }, [step, receiptId]);
 
   // ─── Share step: who paid ─────────────────────────────────────────────────
-  // The logged-in user is matched by name, the same way the Diners step adds them.
-  const selfPersonId = user
-    ? peopleWithColors.find(p => p.name.trim().toLowerCase() === user.name.trim().toLowerCase())?.id ?? null
-    : null;
+  // The organizer's linked diner record, when they're on this tab.
+  const selfPersonId = selfPerson && peopleWithColors.some(p => p.id === selfPerson.id) ? selfPerson.id : null;
 
   // Usually whoever is running the wizard paid, so pre-select them once (never
   // over a payer that was already saved or picked).

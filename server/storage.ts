@@ -19,7 +19,7 @@ import {
 } from "../shared/schema";
 import { getPersonTotals } from "../shared/splitMath";
 import { rankDiners, type TabHistory } from "../shared/dinerRanking";
-import { deleteReceiptCascade, mergeDiners, removeDinerFromReceipt, removeSavedDiner, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
+import { deleteReceiptCascade, mergeDiners, removeDinerFromReceipt, removeSavedDiner, replaceReceiptContents, resolveSelfPerson, type ReplaceReceiptContents } from "./receiptWrites";
 import { db } from "./db";
 import { eq, and, isNull, or, desc, sql } from "drizzle-orm";
 
@@ -58,6 +58,7 @@ export interface IStorage {
   getRegulars(userId: string): Promise<Person[]>;
   updatePerson(id: string, person: Partial<InsertPerson>): Promise<Person>;
   deletePerson(id: string): Promise<"deleted" | "archived">;
+  getSelfPerson(userId: string): Promise<Person>;
   mergePeople(userId: string, fromId: string, intoId: string): Promise<void>;
 
   // Receipt People operations
@@ -257,6 +258,11 @@ export class DatabaseStorage implements IStorage {
   /** Deletes a diner never on a tab; archives one on past tabs so those tabs don't change. */
   async deletePerson(id: string): Promise<"deleted" | "archived"> {
     return removeSavedDiner(db, id);
+  }
+
+  /** The signed-in user's own diner record (linked once; see resolveSelfPerson). */
+  async getSelfPerson(userId: string): Promise<Person> {
+    return resolveSelfPerson(db, userId);
   }
 
   async mergePeople(userId: string, fromId: string, intoId: string): Promise<void> {
