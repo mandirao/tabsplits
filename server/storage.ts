@@ -63,7 +63,8 @@ export interface IStorage {
   // Receipt People operations
   addPersonToReceipt(receiptId: string, personId: string): Promise<ReceiptPerson>;
   removePersonFromReceipt(receiptId: string, personId: string): Promise<void>;
-  getReceiptPeople(receiptId: string): Promise<Person[]>;
+  getReceiptPeople(receiptId: string): Promise<Array<Person & { paidBackAt: Date | null }>>;
+  setPaidBack(receiptId: string, personId: string, paidBack: boolean): Promise<boolean>;
 
   // Payment operations
   createPayment(payment: InsertPayment): Promise<Payment>;
@@ -276,7 +277,7 @@ export class DatabaseStorage implements IStorage {
     await removeDinerFromReceipt(db, receiptId, personId);
   }
 
-  async getReceiptPeople(receiptId: string): Promise<Person[]> {
+  async getReceiptPeople(receiptId: string): Promise<Array<Person & { paidBackAt: Date | null }>> {
     const result = await db
       .select({
         id: people.id,
@@ -287,12 +288,23 @@ export class DatabaseStorage implements IStorage {
         venmoUsername: people.venmoUsername,
         isRegular: people.isRegular,
         archivedAt: people.archivedAt,
+        paidBackAt: receiptPeople.paidBackAt,
       })
       .from(receiptPeople)
       .innerJoin(people, eq(receiptPeople.personId, people.id))
       .where(eq(receiptPeople.receiptId, receiptId));
     
     return result;
+  }
+
+  /** Marks a diner on this tab as having paid the payer back (or not). False if they aren't on it. */
+  async setPaidBack(receiptId: string, personId: string, paidBack: boolean): Promise<boolean> {
+    const rows = await db
+      .update(receiptPeople)
+      .set({ paidBackAt: paidBack ? new Date() : null })
+      .where(and(eq(receiptPeople.receiptId, receiptId), eq(receiptPeople.personId, personId)))
+      .returning({ id: receiptPeople.id });
+    return rows.length > 0;
   }
 
   // Payment operations

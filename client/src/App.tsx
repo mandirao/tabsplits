@@ -1,5 +1,5 @@
 import { Switch, Route, useLocation } from "wouter";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -64,9 +64,30 @@ function UserIdentifier() {
   return null;
 }
 
+/**
+ * Every new screen opens at the top. Back/forward are the exception: returning
+ * to a page should put you where you were, so those are left to the browser.
+ */
+function ScrollToTop() {
+  const [location] = useLocation();
+  const viaHistory = useRef(false);
+  useEffect(() => {
+    // Fires before wouter re-renders for the same popstate, so the flag is set in time.
+    const onPop = () => { viaHistory.current = true; };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    if (viaHistory.current) { viaHistory.current = false; return; }
+    window.scrollTo(0, 0);
+  }, [location]);
+  return null;
+}
+
 function Router() {
   return (
     <>
+      <ScrollToTop />
       <PageViewTracker />
       <Switch>
         {/* Public routes */}

@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
+import ShareTabPanel from "@/components/ShareTabPanel";
 import DinersStep, { contactsSupported, pickContacts, type RankedPerson } from "@/components/DinersStep";
 import TipCalculator from "@/components/TipCalculator";
 import { apiRequest } from "@/lib/queryClient";
@@ -50,8 +51,8 @@ import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 
-const STEP_LABELS = ["Scan receipt", "Verify item details", "Add diners", "Choose meal format", "Assign items", "Choose tip amount", "Review diner totals", "Choose who paid", "Share the tab"];
-const STEP_PILLS = ["Scan", "Items", "Diners", "Format", "Assign", "Tip", "Review", "Paid by", "Share"];
+const STEP_LABELS = ["Scan receipt", "Verify item details", "Add diners", "Choose meal format", "Assign items", "Choose tip amount", "Review diner totals", "Share the tab"];
+const STEP_PILLS = ["Scan", "Items", "Diners", "Format", "Assign", "Tip", "Review", "Share"];
 const STEP_SUBTITLES = [
   "Take or upload a photo of your receipt",
   "Verify items and review categories",
@@ -60,7 +61,6 @@ const STEP_SUBTITLES = [
   "Match items to people",
   "Confirm the tip amount",
   "Check each person's bill before sharing",
-  "Who covered the bill?",
   "Send the bill to your diners",
 ];
 
@@ -162,14 +162,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const pillScrollerRef = useRef<HTMLDivElement>(null);
   const [pillOverflow, setPillOverflow] = useState({ left: false, right: false });
 
-  // Step 8 share
+  // Share step (last)
   const [wizardShareToken, setWizardShareToken] = useState<string | null>(null);
-  const [wizardQrDataUrl, setWizardQrDataUrl] = useState<string>("");
-  const [wizardUrlCopied, setWizardUrlCopied] = useState(false);
   // Share: adding a missing phone number inline
-  const [phoneFor, setPhoneFor] = useState<string | null>(null);
-  const [phoneInput, setPhoneInput] = useState("");
-  const [savingPhone, setSavingPhone] = useState(false);
+  // Share: the "Paid by" row, open to change who paid
+  const [payerOpen, setPayerOpen] = useState(false);
 
   // Reset wizard on open
   useEffect(() => {
@@ -189,10 +186,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       setPayerId(null);
       setVenmoInput("");
       setWizardShareToken(null);
-      setWizardQrDataUrl("");
-      setWizardUrlCopied(false);
-      setPhoneFor(null);
-      setPhoneInput("");
+      setPayerOpen(false);
       setDiningFormat(null);
       autoAssignApplied.current = false;
       hasInitializedFromReceipt.current = false;
@@ -608,6 +602,16 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     openAssignSheet(item.name, [item.id], people, hasQuantities ? quantities : undefined);
   };
 
+  // From a review suggestion ("+ Riptide" under Sam's low total): an unclaimed item goes straight to them.
+  const giveUnclaimedItem = async (item: ReceiptItem, personId: string) => {
+    try {
+      await apiRequest(`/api/items/${item.id}`, "PATCH", { assignedTo: [personId], assignedQuantities: {} });
+      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
+    } catch (err: any) {
+      toast({ title: "Couldn't assign item", description: err?.message, variant: "destructive" });
+    }
+  };
+
   // From "+ Add an item to Sam": an unassigned item goes straight to Sam; anything
   // else opens the assign sheet with Sam added, to share it or move it.
   const pickItemForPerson = async (item: ReceiptItem) => {
@@ -649,57 +653,22 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     finally { setTipSaving(false); }
   };
 
-  // ─── Step 8: Share ────────────────────────────────────────────────────────
+  // ─── Share step (last) ────────────────────────────────────────────────────
   const generateWizardShareMutation = useMutation({
     mutationFn: () => apiRequest(`/api/receipts/${receiptId}/generate-share-token`, "POST", {}),
-    onSuccess: async (data: { shareToken: string }) => {
-      setWizardShareToken(data.shareToken);
-      const shareUrl = `${window.location.origin}/share/${data.shareToken}`;
-      try {
-        const qrDataUrl = await QRCodeLib.toDataURL(shareUrl, { width: 192 });
-        setWizardQrDataUrl(qrDataUrl);
-      } catch { /* QR optional */ }
-    },
+    onSuccess: (data: { shareToken: string }) => setWizardShareToken(data.shareToken),
     onError: (error: any) => {
       toast({ title: "Failed to generate share link", description: error.message, variant: "destructive" });
     },
   });
 
   useEffect(() => {
-    if (step !== 8 || !receiptId || wizardShareToken || generateWizardShareMutation.isPending) return;
+    if (step !== LAST_STEP || !receiptId || wizardShareToken || generateWizardShareMutation.isPending) return;
     generateWizardShareMutation.mutate();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receiptId]);
 
-  const handleWizardSMS = (person: { name: string; phone: string }) => {
-    if (!wizardShareToken) return;
-    const shareUrl = `${window.location.origin}/share/${wizardShareToken}`;
-    const msg = `Check out our bill at ${receipt?.restaurantName || "the restaurant"}! ${shareUrl}`;
-    window.location.href = `sms:${person.phone}?body=${encodeURIComponent(msg)}`;
-  };
-
-  // ─── Step 8: Add a missing phone number, then text them ──────────────────
-  const savePhoneAndText = async (person: { id: string; name: string }) => {
-    const phone = phoneInput.trim();
-    if (!phone) return;
-    setSavingPhone(true);
-    try {
-      await apiRequest(`/api/people/${person.id}`, "PATCH", { phone });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] }),
-        queryClient.invalidateQueries({ queryKey: ["/api/people"] }),
-      ]);
-      setPhoneFor(null);
-      setPhoneInput("");
-      handleWizardSMS({ name: person.name, phone });
-    } catch (err: any) {
-      toast({ title: "Couldn't save the phone number", description: err.message, variant: "destructive" });
-    } finally {
-      setSavingPhone(false);
-    }
-  };
-
-  // ─── Step 7: Payer suggestion ─────────────────────────────────────────────
+  // ─── Share step: who paid ─────────────────────────────────────────────────
   // The logged-in user is matched by name, the same way the Diners step adds them.
   const selfPersonId = user
     ? peopleWithColors.find(p => p.name.trim().toLowerCase() === user.name.trim().toLowerCase())?.id ?? null
@@ -707,29 +676,36 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // Usually whoever is running the wizard paid, so pre-select them once (never
   // over a payer that was already saved or picked).
+  // Saved straight away: there's no later step to save it on, and the share
+  // messages name the payer.
   useEffect(() => {
-    if (step !== 7 || payerSuggestedRef.current || !receipt || peopleWithColors.length === 0) return;
+    if (step !== LAST_STEP || payerSuggestedRef.current || !receipt || peopleWithColors.length === 0) return;
     payerSuggestedRef.current = true;
-    if (payerId || receipt.paidById || !selfPersonId) return;
+    if (payerId || receipt.paidById) return;
+    if (!selfPersonId) { setPayerOpen(true); return; }
     const self = peopleWithColors.find(p => p.id === selfPersonId);
-    setPayerId(selfPersonId);
-    setVenmoInput((self as any)?.venmoUsername ?? "");
+    choosePayer(selfPersonId, self?.venmoUsername ?? "");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receipt, selfPersonId, peopleWithColors.length]);
 
-  // ─── Step 7: Payer save ───────────────────────────────────────────────────
-  const savePayer = async () => {
-    if (!receiptId || !payerId) return;
+  const savePayerAs = async (id: string | null, venmo: string) => {
+    if (!receiptId || !id) return;
     try {
-      if (venmoInput.trim()) {
-        await apiRequest(`/api/people/${payerId}`, "PATCH", {
-          venmoUsername: venmoInput.trim().replace("@", ""),
-        });
+      const username = venmo.trim().replace("@", "");
+      const current = peopleWithColors.find(p => p.id === id)?.venmoUsername ?? "";
+      if (username && username !== current) {
+        await apiRequest(`/api/people/${id}`, "PATCH", { venmoUsername: username });
       }
-      await apiRequest(`/api/receipts/${receiptId}`, "PATCH", { paidById: payerId });
+      await apiRequest(`/api/receipts/${receiptId}`, "PATCH", { paidById: id });
       await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId] });
       await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
     } catch { /* ignore */ }
+  };
+  const savePayer = () => savePayerAs(payerId, venmoInput);
+  const choosePayer = (id: string, venmo: string) => {
+    setPayerId(id);
+    setVenmoInput(venmo);
+    savePayerAs(id, venmo);
   };
 
   // ─── Auto-assign based on dining format ──────────────────────────────────
@@ -830,6 +806,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       if (!billOk) { setBillWarningOpen(true); return; }
     }
     if (step === LAST_STEP) {
+      await savePayer();
       // First full run-through: the receipt page's main action becomes "Share with diners".
       if (receiptId && !receipt?.wizardCompletedAt) {
         try {
@@ -847,7 +824,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const goToStep = (target: number) => {
     if (target === step) return;
     if (step === 5) saveTip(); // fire-and-forget — don't block step transition
-    if (step === 7) savePayer(); // fire-and-forget — don't block step transition
+    if (step === LAST_STEP) savePayer(); // fire-and-forget — don't block step transition
     setStep(target);
   };
 
@@ -855,7 +832,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     if (step === 0) return !previewUrl || isScanning;
     if (step === 2) return addPersonMutation.isPending;
     if (step === 3) return !diningFormat;
-    if (step === 7) return !payerId;
     return false;
   })();
 
@@ -1007,8 +983,16 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             ) : (
               <Card>
                 <CardContent className="p-4 space-y-3">
-                  <div className="rounded-lg overflow-hidden bg-muted">
-                    <img src={previewUrl} alt="Receipt" className="w-full max-h-80 object-contain transition-transform duration-300" style={{ transform: `rotate(${rotation}deg)` }} data-testid="img-receipt-preview" />
+                  <div className="relative rounded-lg overflow-hidden bg-muted">
+                    <img src={previewUrl} alt="Receipt" className={`w-full max-h-80 object-contain transition-[transform,opacity] duration-300 ${isScanning ? "opacity-40" : ""}`} style={{ transform: `rotate(${rotation}deg)` }} data-testid="img-receipt-preview" />
+                    {/* While the scan runs: say what's happening, so the wait reads as progress */}
+                    {isScanning && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center p-4" aria-live="polite" data-testid="overlay-scanning">
+                        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                        <p className="text-sm font-semibold">Reading your receipt…</p>
+                        <p className="text-xs text-muted-foreground">Finding items, tax and tip. This takes a few seconds.</p>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center justify-center gap-3">
                     <Button size="icon" variant="outline" onClick={() => setRotation(r => (r - 90 + 360) % 360)} disabled={isScanning} data-testid="button-rotate-left"><RotateCcw className="h-4 w-4" /></Button>
@@ -1308,6 +1292,15 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                         : "Something doesn't match the receipt"}
                   </p>
                 </div>
+                {/* Nothing flagged: no need to tap through every diner */}
+                {billOk && lowTotalIds.size === 0 && peopleWithColors.length > 1 && peopleWithColors.every(p => (reviewTotals.get(p.id)?.total ?? 0) > 0) && peopleWithColors.some(p => !reviewedIds.has(p.id)) && (
+                  <button type="button"
+                    onClick={() => { setReviewedIds(new Set(peopleWithColors.map(p => p.id))); goToStep(LAST_STEP); }}
+                    className="text-sm font-medium text-link"
+                    data-testid="button-review-all-good">
+                    All look right · skip to Share
+                  </button>
+                )}
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <p className="text-muted-foreground">Charged to diners</p>
@@ -1368,11 +1361,28 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   {isLow && (
                     <div className="flex items-start gap-2 m-4 mb-0 p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800" data-testid="warning-low-total">
                       <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                      <p className="text-xs text-amber-800 dark:text-amber-200">
-                        {personItems.length === 0
-                          ? `${firstName(currentPerson.name)} isn't charged for anything. Missing an item?`
-                          : `${firstName(currentPerson.name)}'s total is much lower than everyone else's. Missing a drink or dish?`}
-                      </p>
+                      <div className="space-y-2 min-w-0">
+                        <p className="text-xs text-amber-800 dark:text-amber-200">
+                          {personItems.length === 0
+                            ? `${firstName(currentPerson.name)} isn't charged for anything. Missing an item?`
+                            : `${firstName(currentPerson.name)}'s total is much lower than everyone else's. Missing a drink or dish?`}
+                        </p>
+                        {/* The likely fix: items nobody has claimed yet, drinks first */}
+                        {unassignedItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5" data-testid="container-low-total-suggestions">
+                            {[...unassignedItems]
+                              .sort((a, b) => Number(b.category === "drink") - Number(a.category === "drink"))
+                              .slice(0, 3)
+                              .map(item => (
+                                <button key={item.id} type="button" onClick={() => giveUnclaimedItem(item, currentPerson.id)}
+                                  className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-amber-300 dark:border-amber-700 bg-background text-xs font-medium hover-elevate active-elevate-2"
+                                  data-testid={`button-suggest-item-${item.id}`}>
+                                  <Plus className="h-3 w-3" /> {item.name}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1421,192 +1431,108 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           );
         })()}
 
-        {/* ────────────────────────────── STEP 8: SHARE ────────────────────────────── */}
-        {step === 8 && (
-          <div className="p-4 space-y-4">
-            {receipt && describeSubtotalMismatch(items, receipt.subtotal) && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300" data-testid="note-wizard-share-mismatch">
-                <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-                <span>{describeSubtotalMismatch(items, receipt.subtotal)}</span>
-              </div>
-            )}
-            {generateWizardShareMutation.isPending ? (
-              <div className="flex flex-col items-center justify-center py-12 gap-3">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-                <p className="text-sm text-muted-foreground">Generating share link…</p>
-              </div>
-            ) : wizardShareToken ? (
-              <>
-                {wizardQrDataUrl && (
-                  <Card>
-                    <CardContent className="p-4 flex flex-col items-center gap-3">
-                      <div className="p-3 bg-white rounded-xl">
-                        <img src={wizardQrDataUrl} alt="QR Code" className="w-48 h-48" data-testid="img-wizard-qr" />
-                      </div>
-                      <p className="text-xs text-muted-foreground text-center">Diners can scan this to view their share of the bill</p>
-                    </CardContent>
-                  </Card>
-                )}
-
-                <Button variant="outline" className="w-full" onClick={async () => {
-                  const shareUrl = `${window.location.origin}/share/${wizardShareToken}`;
-                  await navigator.clipboard.writeText(shareUrl);
-                  setWizardUrlCopied(true);
-                  setTimeout(() => setWizardUrlCopied(false), 2000);
-                }} data-testid="button-wizard-copy-link">
-                  {wizardUrlCopied
-                    ? <><Check className="h-4 w-4 mr-2 text-green-500" />Copied!</>
-                    : <><Copy className="h-4 w-4 mr-2" />Copy Link</>}
-                </Button>
-
-                {receiptPeople.length > 0 && (
-                  <Card>
-                    <CardContent className="p-4 space-y-2">
-                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Send via Text</p>
-                      <div className="space-y-2">
-                        {receiptPeople.map(person => {
-                          const hasPhone = !!(person as any).phone;
-                          const color = peopleWithColors.find(pw => pw.id === person.id)?.color ?? "#888";
-                          const avatar = (
-                            <div className="flex items-center gap-2">
-                              <div className="w-6 h-6 rounded-full text-white text-xs font-semibold flex items-center justify-center"
-                                style={{ backgroundColor: color }}>
-                                {getInitials(person.name)}
-                              </div>
-                              <span>{person.name}</span>
-                            </div>
-                          );
-                          if (hasPhone) {
-                            return (
-                              <Button key={person.id} variant="outline" className="w-full justify-between"
-                                onClick={() => handleWizardSMS({ name: person.name, phone: (person as any).phone })}
-                                data-testid={`button-wizard-sms-${person.id}`}>
-                                {avatar}
-                                <MessageSquare className="h-4 w-4" />
-                              </Button>
-                            );
-                          }
-                          // No phone yet: tap to add one right here (or they can scan the QR instead)
-                          const adding = phoneFor === person.id;
+        {/* ────────────────────────────── STEP 7: SHARE (with who paid) ────────────────────────────── */}
+        {step === LAST_STEP && receiptId && (() => {
+          const payer = peopleWithColors.find(p => p.id === payerId) ?? null;
+          const payerRow = (
+            <Card>
+              <CardContent className="p-0">
+                <button type="button" onClick={() => setPayerOpen(o => !o)}
+                  className="w-full flex items-center gap-3 p-4 text-left rounded-lg hover-elevate"
+                  aria-expanded={payerOpen} data-testid="button-toggle-payer">
+                  <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex-shrink-0">Paid by</span>
+                  {payer ? (
+                    <span className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="h-6 w-6 rounded-full flex items-center justify-center text-white text-[10px] font-semibold flex-shrink-0" style={{ backgroundColor: payer.color }}>
+                        {getInitials(payer.name)}
+                      </span>
+                      <span className="text-sm font-medium truncate">
+                        {payer.id === selfPersonId ? "You" : firstName(payer.name)}
+                        {venmoInput.trim() && <span className="text-muted-foreground font-normal"> · @{venmoInput.trim().replace("@", "")}</span>}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-sm text-muted-foreground flex-1">No one chosen</span>
+                  )}
+                  <span className="text-xs text-link flex-shrink-0">{payerOpen ? "Done" : "Change"}</span>
+                </button>
+                <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${payerOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+                  <div className="overflow-hidden">
+                    {payerOpen && (
+                      <div className="px-4 pb-4 space-y-2">
+                        {/* You (the usual payer, pre-selected) first; everyone else keeps tab order */}
+                        {[...peopleWithColors].sort((a, b) => Number(b.id === selfPersonId) - Number(a.id === selfPersonId)).map(person => {
+                          const selected = payerId === person.id;
                           return (
-                            <div key={person.id}
-                              className={`rounded-md border transition-colors ${adding ? "border-primary bg-primary/5" : "[border-color:var(--button-outline)] shadow-xs"}`}>
+                            <div key={person.id} className={`rounded-lg border transition-colors ${selected ? "border-primary bg-primary/5" : "border-border"}`}>
                               <button type="button"
-                                onClick={() => { setPhoneFor(adding ? null : person.id); setPhoneInput(""); }}
-                                className="w-full min-h-9 px-4 py-2 flex items-center justify-between text-sm font-medium rounded-md hover-elevate"
-                                aria-expanded={adding}
-                                data-testid={`button-wizard-add-phone-${person.id}`}>
-                                {avatar}
-                                {adding
-                                  ? <X className="h-4 w-4 text-muted-foreground" />
-                                  : <span className="flex items-center gap-1 text-xs text-link"><Plus className="h-3.5 w-3.5" />Add phone</span>}
-                              </button>
-                              <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${adding ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
-                                <div className="overflow-hidden">
-                                  {adding && (
-                                    <form className="px-3 pb-3 pt-1 flex gap-2"
-                                      onSubmit={e => { e.preventDefault(); savePhoneAndText(person); }}>
-                                      <Input type="tel" inputMode="tel" autoComplete="off" autoFocus
-                                        className="bg-background" placeholder={`${firstName(person.name)}'s phone`}
-                                        value={phoneInput} onChange={e => setPhoneInput(e.target.value)}
-                                        data-testid={`input-wizard-phone-${person.id}`} />
-                                      <Button type="submit" disabled={!phoneInput.trim() || savingPhone} className="flex-shrink-0"
-                                        data-testid={`button-wizard-save-phone-${person.id}`}>
-                                        {savingPhone ? <Loader2 className="h-4 w-4 animate-spin" /> : <>Save &amp; text</>}
-                                      </Button>
-                                    </form>
-                                  )}
+                                onClick={() => { if (!selected) choosePayer(person.id, person.venmoUsername ?? ""); }}
+                                className={`w-full flex items-center justify-between p-3 rounded-lg ${selected ? "" : "hover-elevate"}`}
+                                aria-pressed={selected} data-testid={`button-select-payer-${person.id}`}>
+                                <div className="flex items-center gap-3">
+                                  <div className="h-8 w-8 rounded-full flex items-center justify-center text-white text-xs font-semibold" style={{ backgroundColor: person.color }}>
+                                    {getInitials(person.name)}
+                                  </div>
+                                  <span className="font-medium text-sm">{person.name}</span>
+                                  {person.id === selfPersonId && <span className="text-xs text-muted-foreground" data-testid="text-payer-you">(you)</span>}
                                 </div>
-                              </div>
+                                {selected && <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />}
+                              </button>
+                              {selected && (
+                                <div className="px-3 pb-3 pt-1">
+                                  <label htmlFor="input-venmo-username" className="text-xs font-medium text-muted-foreground block mb-1.5">
+                                    {firstName(person.name)}'s Venmo (optional)
+                                  </label>
+                                  <div className="relative">
+                                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
+                                    <Input id="input-venmo-username" className="pl-7 bg-background" placeholder="username" value={venmoInput}
+                                      onChange={e => setVenmoInput(e.target.value.replace("@", ""))} onBlur={savePayer}
+                                      data-testid="input-venmo-username" />
+                                  </div>
+                                  <p className="text-xs text-muted-foreground mt-1.5">Messages include a one-tap Venmo link to pay {firstName(person.name)} back.</p>
+                                </div>
+                              )}
                             </div>
                           );
                         })}
+                        {payerId && (
+                          <Button variant="ghost" size="sm" className="text-link -ml-2"
+                            onClick={() => { setPayerId(null); setVenmoInput(""); apiRequest(`/api/receipts/${receiptId}`, "PATCH", { paidById: null }).catch(() => {}); }}
+                            data-testid="button-clear-payer">
+                            No one needs paying back
+                          </Button>
+                        )}
                       </div>
-                    </CardContent>
-                  </Card>
-                )}
-              </>
-            ) : (
-              <div className="flex flex-col items-center justify-center py-12 gap-3">
-                <p className="text-sm text-muted-foreground text-center" data-testid="text-wizard-share-error">
-                  {generateWizardShareMutation.error?.message || "Could not generate share link."}
-                </p>
-                <Button variant="outline" onClick={() => generateWizardShareMutation.mutate()}>Try again</Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ────────────────────────────── STEP 7: PAYER ────────────────────────────── */}
-        {step === 7 && (
-          <div className="p-4 space-y-4">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Who paid the bill?</p>
-                <div className="space-y-2">
-                  {/* You (the usual payer, pre-selected) first; everyone else keeps tab order */}
-                  {[...peopleWithColors].sort((a, b) => Number(b.id === selfPersonId) - Number(a.id === selfPersonId)).map(person => {
-                    const selected = payerId === person.id;
-                    return (
-                      <div key={person.id}
-                        className={`rounded-lg border transition-colors ${selected ? "border-primary bg-primary/5" : "border-border"}`}>
-                        <button type="button"
-                          onClick={() => { if (!selected) { setPayerId(person.id); setVenmoInput((person as any).venmoUsername ?? ""); } }}
-                          className={`w-full flex items-center justify-between p-3 rounded-lg ${selected ? "" : "hover-elevate"}`}
-                          aria-expanded={selected}
-                          data-testid={`button-select-payer-${person.id}`}>
-                          <div className="flex items-center gap-3">
-                            <div className="h-9 w-9 rounded-full flex items-center justify-center text-white text-sm font-semibold" style={{ backgroundColor: person.color }}>
-                              {getInitials(person.name)}
-                            </div>
-                            <span className="font-medium">{person.name}</span>
-                            {person.id === selfPersonId && (
-                              <span className="text-xs text-muted-foreground" data-testid="text-payer-you">(you)</span>
-                            )}
-                          </div>
-                          {selected && <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />}
-                        </button>
-
-                        {/* Venmo drawer: slides open inside the selected payer's row */}
-                        <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${selected ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
-                          <div className="overflow-hidden">
-                            {selected && (
-                              <div className="px-3 pb-3 pt-1">
-                                <label htmlFor="input-venmo-username" className="text-xs font-medium text-muted-foreground block mb-1.5">
-                                  {firstName(person.name)}'s Venmo (optional)
-                                </label>
-                                <div className="relative">
-                                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
-                                  <Input id="input-venmo-username" className="pl-7 bg-background" placeholder="username" value={venmoInput}
-                                    onChange={e => setVenmoInput(e.target.value.replace("@", ""))} data-testid="input-venmo-username" />
-                                </div>
-                                <p className="text-xs text-muted-foreground mt-1.5">Diners will get a one-tap Venmo link to pay {firstName(person.name)} back.</p>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
               </CardContent>
             </Card>
-
-            {receiptPeople.length === 0 && (
-              <p className="text-sm text-muted-foreground text-center">Go back and add diners first.</p>
-            )}
-
-            {/* Leaving without a payer is a deliberate choice, not something to fall into */}
-            {!payerId && (
-              <div className="text-center">
-                <Button variant="ghost" size="sm" className="text-link"
-                  onClick={() => goToStep(8)} data-testid="button-skip-payer">
-                  Skip — no one needs paying back
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
+          );
+          return (
+            <div className="p-4 space-y-4">
+              {receipt && describeSubtotalMismatch(items, receipt.subtotal) && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300" data-testid="note-wizard-share-mismatch">
+                  <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+                  <span>{describeSubtotalMismatch(items, receipt.subtotal)}</span>
+                </div>
+              )}
+              <ShareTabPanel
+                receiptId={receiptId}
+                shareToken={wizardShareToken}
+                generating={generateWizardShareMutation.isPending}
+                error={generateWizardShareMutation.error?.message}
+                onRetry={() => generateWizardShareMutation.mutate()}
+                restaurantName={receipt?.restaurantName}
+                people={peopleWithColors}
+                totals={reviewTotals}
+                payer={payer ? { id: payer.id, name: payer.name, venmo: venmoInput.trim().replace("@", "") || null } : null}
+                selfPersonId={selfPersonId}
+                topSlot={payerRow}
+              />
+            </div>
+          );
+        })()}
 
       </div>
 
@@ -1622,18 +1548,16 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             {isScanning ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Scanning…</> : <>Scan Receipt <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
         )}
-        {step > 0 && step < 8 && (
+        {step > 0 && step < LAST_STEP && (
           <Button className="flex-1 h-12" onClick={handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
             {tipSaving
               ? <Loader2 className="h-4 w-4 animate-spin" />
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
-                : step === 7 && !payerId
-                  ? <>Choose who paid</>
-                  : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
+                : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
         )}
-        {step === 8 && (
+        {step === LAST_STEP && (
           <Button className="flex-1 h-12" onClick={handleNext} data-testid="button-wizard-done">
             <Check className="h-4 w-4 mr-2" /> View diner summaries
           </Button>
@@ -1961,7 +1885,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="button-bill-warning-fix">Go back and fix</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => { setBillWarningOpen(false); setStep(7); }}
+              onClick={() => { setBillWarningOpen(false); setStep(LAST_STEP); }}
               data-testid="button-bill-warning-continue"
               className="bg-muted text-foreground hover:bg-muted/80"
             >
