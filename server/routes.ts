@@ -603,8 +603,25 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     try {
       const owned = await getOwnedPerson(req.params.id, req.session.userId!, res);
       if (!owned) return;
-      await storage.deletePerson(req.params.id);
-      res.status(204).send();
+      const result = await storage.deletePerson(req.params.id);
+      res.json({ result });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Folds a duplicate diner (:id) into another of the user's diners.
+  app.post("/api/people/:id/merge", requireAuth, async (req, res) => {
+    try {
+      const { intoId } = req.body ?? {};
+      if (typeof intoId !== "string" || !intoId) return res.status(400).json({ message: "intoId is required" });
+      if (intoId === req.params.id) return res.status(400).json({ message: "Can't merge a diner into themselves" });
+      const from = await getOwnedPerson(req.params.id, req.session.userId!, res);
+      if (!from) return;
+      const into = await getOwnedPerson(intoId, req.session.userId!, res);
+      if (!into) return;
+      await storage.mergePeople(req.session.userId!, from.id, into.id);
+      res.json({ result: "merged" });
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }

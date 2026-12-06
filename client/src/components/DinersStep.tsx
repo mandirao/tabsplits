@@ -3,6 +3,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import BottomSheet from "@/components/BottomSheet";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { getInitials } from "@/lib/categories";
 import { Check, Loader2, Phone, Plus, Search, UserPlus, Users, X } from "lucide-react";
@@ -20,6 +24,8 @@ interface DinersStepProps {
   onAddNew: (name: string, phone?: string) => Promise<unknown>;
   onAddExisting: (personId: string) => Promise<void>;
   onRemove: (personId: string) => Promise<void>;
+  /** How many items this diner has assigned, to warn before removing them. */
+  itemCountFor: (personId: string) => number;
 }
 
 /** Suggestions shrink as the tab fills up, so the two cards trade space. */
@@ -27,13 +33,13 @@ const suggestionCount = (onTabCount: number) => Math.min(12, Math.max(4, 13 - on
 
 const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
 
-function describeHistory(p: RankedPerson): string {
+export function describeHistory(p: RankedPerson): string {
   if (!p.tabCount) return "Not on a tab yet";
   const last = p.lastTabAt ? new Date(p.lastTabAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
   return `${p.tabCount} tab${p.tabCount === 1 ? "" : "s"}${last ? ` · last ${last}` : ""}`;
 }
 
-export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddExisting, onRemove }: DinersStepProps) {
+export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddExisting, onRemove, itemCountFor }: DinersStepProps) {
   const { toast } = useToast();
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [newOpen, setNewOpen] = useState(false);
@@ -52,7 +58,15 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
     }
   };
   const add = (id: string) => withBusy(id, () => onAddExisting(id));
-  const remove = (id: string) => withBusy(id, () => onRemove(id));
+  const doRemove = (id: string) => withBusy(id, () => onRemove(id));
+  // Someone with items assigned gets a confirm first: removing them unassigns those items.
+  const [confirmRemove, setConfirmRemove] = useState<{ id: string; name: string; count: number } | null>(null);
+  const remove = (id: string) => {
+    const count = itemCountFor(id);
+    if (count === 0) return doRemove(id);
+    const name = allPeople.find(p => p.id === id)?.name ?? onTab.find(p => p.id === id)?.name ?? "this diner";
+    setConfirmRemove({ id, name, count });
+  };
 
   // "New diner" sheet, opened with an optional name carried over from search.
   const [prefill, setPrefill] = useState("");
@@ -119,6 +133,25 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
           </CardContent>
         </Card>
       )}
+
+      <AlertDialog open={!!confirmRemove} onOpenChange={o => { if (!o) setConfirmRemove(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {confirmRemove?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              They have {confirmRemove?.count} item{confirmRemove?.count === 1 ? "" : "s"} assigned. Items they shared stay
+              with the others; anything that was only theirs goes back to unassigned.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-cancel-remove-diner">Keep</AlertDialogCancel>
+            <AlertDialogAction data-testid="button-confirm-remove-diner"
+              onClick={() => { if (confirmRemove) doRemove(confirmRemove.id); setConfirmRemove(null); }}>
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <FindDinerSheet
         open={findOpen} onClose={() => setFindOpen(false)}

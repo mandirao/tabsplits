@@ -19,7 +19,7 @@ import {
 } from "../shared/schema";
 import { getPersonTotals } from "../shared/splitMath";
 import { rankDiners, type TabHistory } from "../shared/dinerRanking";
-import { deleteReceiptCascade, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
+import { deleteReceiptCascade, mergeDiners, removeDinerFromReceipt, removeSavedDiner, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
 import { db } from "./db";
 import { eq, and, isNull, or, desc, sql } from "drizzle-orm";
 
@@ -57,7 +57,8 @@ export interface IStorage {
   getAllPeople(userId: string): Promise<Array<Person & TabHistory>>;
   getRegulars(userId: string): Promise<Person[]>;
   updatePerson(id: string, person: Partial<InsertPerson>): Promise<Person>;
-  deletePerson(id: string): Promise<void>;
+  deletePerson(id: string): Promise<"deleted" | "archived">;
+  mergePeople(userId: string, fromId: string, intoId: string): Promise<void>;
 
   // Receipt People operations
   addPersonToReceipt(receiptId: string, personId: string): Promise<ReceiptPerson>;
@@ -225,7 +226,7 @@ export class DatabaseStorage implements IStorage {
   /** Every saved diner, most likely to be on the next tab first. */
   async getAllPeople(userId: string): Promise<Array<Person & TabHistory>> {
     const [allPeople, tabs] = await Promise.all([
-      db.select().from(people).where(eq(people.userId, userId)),
+      db.select().from(people).where(and(eq(people.userId, userId), isNull(people.archivedAt))),
       db
         .select({ personId: receiptPeople.personId, date: receipts.date })
         .from(receiptPeople)
@@ -240,7 +241,7 @@ export class DatabaseStorage implements IStorage {
     return await db
       .select()
       .from(people)
-      .where(and(eq(people.userId, userId), eq(people.isRegular, 1)));
+      .where(and(eq(people.userId, userId), eq(people.isRegular, 1), isNull(people.archivedAt)));
   }
 
   async updatePerson(id: string, person: Partial<InsertPerson>): Promise<Person> {
@@ -252,18 +253,15 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deletePerson(id: string): Promise<void> {
-    const items = await db.select().from(receiptItems);
-    const hasAssignedItems = items.some(item => 
-      (item.assignedTo as string[] || []).includes(id)
-    );
-    
-    if (hasAssignedItems) {
-      throw new Error("Cannot delete person who has items assigned to them");
-    }
-    
-    await db.delete(people).where(eq(people.id, id));
+  /** Deletes a diner never on a tab; archives one on past tabs so those tabs don't change. */
+  async deletePerson(id: string): Promise<"deleted" | "archived"> {
+    return removeSavedDiner(db, id);
   }
+
+  async mergePeople(userId: string, fromId: string, intoId: string): Promise<void> {
+    await mergeDiners(db, userId, fromId, intoId);
+  }
+
 
   // Receipt People operations
   async addPersonToReceipt(receiptId: string, personId: string): Promise<ReceiptPerson> {
@@ -275,27 +273,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async removePersonFromReceipt(receiptId: string, personId: string): Promise<void> {
-    const items = await db
-      .select()
-      .from(receiptItems)
-      .where(eq(receiptItems.receiptId, receiptId));
-    
-    const hasAssignedItems = items.some(item => 
-      (item.assignedTo as string[] || []).includes(personId)
-    );
-    
-    if (hasAssignedItems) {
-      throw new Error("Cannot remove person who has items assigned on this receipt");
-    }
-    
-    await db
-      .delete(receiptPeople)
-      .where(
-        and(
-          eq(receiptPeople.receiptId, receiptId),
-          eq(receiptPeople.personId, personId)
-        )
-      );
+    await removeDinerFromReceipt(db, receiptId, personId);
   }
 
   async getReceiptPeople(receiptId: string): Promise<Person[]> {
@@ -307,7 +285,8 @@ export class DatabaseStorage implements IStorage {
         phone: people.phone,
         email: people.email,
         venmoUsername: people.venmoUsername,
-        isRegular: people.isRegular
+        isRegular: people.isRegular,
+        archivedAt: people.archivedAt,
       })
       .from(receiptPeople)
       .innerJoin(people, eq(receiptPeople.personId, people.id))

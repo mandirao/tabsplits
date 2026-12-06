@@ -465,11 +465,19 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     } catch { toast({ title: "Failed to add diner", variant: "destructive" }); }
   };
 
+  // The server also unassigns their items and clears them as payer, so refresh those too.
   const removeFromReceipt = async (personId: string) => {
     try {
       await apiRequest(`/api/receipts/${receiptId}/people/${personId}`, "DELETE");
-      queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
-    } catch { /* ignore */ }
+      if (payerId === personId) setPayerId(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId], exact: true }),
+      ]);
+    } catch (err: any) {
+      toast({ title: "Couldn't remove diner", description: err?.message, variant: "destructive" });
+    }
   };
 
   // ─── Step 4: Assign ───────────────────────────────────────────────────────
@@ -1001,6 +1009,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             onAddNew={(name, phone) => addPersonMutation.mutateAsync({ name, phone })}
             onAddExisting={addExistingToReceipt}
             onRemove={removeFromReceipt}
+            itemCountFor={personId => items.filter(i => ((i.assignedTo as string[]) ?? []).includes(personId)).length}
           />
         )}
 
