@@ -1002,7 +1002,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const hasUnassignedItems = items.some(item => (item.assignedTo as string[] || []).length === 0);
 
   // CTA state — drives the bottom action bar
-  const isReadyToShare = items.length > 0 && peopleWithColors.length > 0 && !hasUnassignedItems;
+  // "Guide me through this" leads until the wizard has been finished once; then sharing does.
+  const shareIsPrimary = !!receipt?.wizardCompletedAt;
 
   // Advisory: when items don't add up to the receipt subtotal (to the cent),
   // individual amounts won't add up to the bill. Shown, never blocking.
@@ -1505,7 +1506,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
           {bulkSelectedItems.size === 0 && (
             <div className="pt-1.5 border-t">
               <div className="flex items-center gap-2">
-                {isReadyToShare ? (
+                {shareIsPrimary ? (
                   <>
                     <button
                       onClick={() => setWizardOpen(true)}
