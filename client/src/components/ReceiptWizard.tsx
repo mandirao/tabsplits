@@ -31,6 +31,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Label } from "@/components/ui/label";
 import ItemEditFields from "@/components/ItemEditFields";
+import FeeEditDialog from "@/components/FeeEditDialog";
+import { useReceiptFees } from "@/hooks/useReceiptFees";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import QRCodeLib from "qrcode";
 import type { Receipt, ReceiptItem, Person } from "@shared/schema";
@@ -246,6 +248,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     }
   }, [receipt?.id]);
 
+
+  const wizardFees = useReceiptFees(receiptId, receipt, items);
 
   // ─── Header ───────────────────────────────────────────────────────────────
   const updatePillOverflow = () => {
@@ -1871,6 +1875,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             onChange={(v) => setAssignEditSheet(prev => prev ? { ...prev, ...v } : null)}
             idPrefix="assign-edit"
             categoryTestidPrefix="assign-edit-category"
+            onMakeFee={() => {
+              const item = items.find(i => i.id === assignEditSheet.id);
+              setAssignEditSheet(null);
+              if (item) wizardFees.convertItemToFee(item);
+            }}
           />
         )}
       </BottomSheet>
@@ -1993,11 +2002,9 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
   const [addName, setAddName] = useState("");
   const [addQty, setAddQty] = useState("1");
   const [addPrice, setAddPrice] = useState("");
-  // Fee editing
   const [feeDialogOpen, setFeeDialogOpen] = useState(false);
-  const [feeLabelValue, setFeeLabelValue] = useState("");
-  const [feeAmountValue, setFeeAmountValue] = useState("");
-  const [feeSaving, setFeeSaving] = useState(false);
+  const feeActions = useReceiptFees(receiptId, receipt, items);
+  const { fees, feeLabel, convertItemToFee } = feeActions;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
@@ -2005,78 +2012,14 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
   };
 
   const sub = parseFloat(receipt?.subtotal ?? "0") || 0;
-  const tax = parseFloat(receipt?.tax ?? "0") || 0;
-  const tip = parseFloat(receipt?.tip ?? "0") || 0;
-  const fees = parseFloat(receipt?.fees ?? "0") || 0;
-  const feeLabel = receipt?.feeLabel || "Fee";
   const recon = reconcileItems(items, sub);
   const itemsTotal = recon.itemsTotal;
-
-  /** Saves new fee/subtotal values and keeps the stored total in step with them. */
-  const patchFees = (next: { fees: number; feeLabel: string | null; subtotal: number }) =>
-    apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
-      fees: next.fees.toFixed(2),
-      feeLabel: next.fees > 0 ? next.feeLabel : null,
-      subtotal: next.subtotal.toFixed(2),
-      total: (next.subtotal + next.fees + tax + tip).toFixed(2),
-    });
 
   const updateItemCategory = async (itemId: string, category: string | null) => {
     try {
       await apiRequest(`/api/items/${itemId}`, "PATCH", { category: category || null });
       invalidate();
     } catch { toast({ title: "Failed to update category", variant: "destructive" }); }
-  };
-
-  // An item that's really a bill-wide fee ("Dairy Block Improvement Fee") moves
-  // out of the item list and into the receipt's fees, which are split like tax.
-  // If the subtotal counted it (items matched), the subtotal drops with it so
-  // the totals still match afterwards.
-  const convertItemToFee = async (item: ReceiptItem) => {
-    const amount = getItemLineTotal(item);
-    const before = { fees, feeLabel: receipt?.feeLabel ?? null, subtotal: sub };
-    const nextLabel = before.feeLabel && fees > 0 ? `${before.feeLabel} + ${item.name}` : item.name;
-    const nextSubtotal = recon.matches ? Math.max(0, sub - amount) : sub;
-    try {
-      await patchFees({ fees: fees + amount, feeLabel: nextLabel, subtotal: nextSubtotal });
-      try {
-        await apiRequest(`/api/items/${item.id}`, "DELETE");
-      } catch (err) {
-        await patchFees(before).catch(() => {});
-        throw err;
-      }
-      invalidate();
-      toast({ title: "Moved to fees", description: `${item.name} will be split like tax.` });
-    } catch { toast({ title: "Couldn't move that to fees", variant: "destructive" }); }
-  };
-
-  const openFeeDialog = () => {
-    setFeeLabelValue(receipt?.feeLabel ?? "");
-    setFeeAmountValue(fees > 0 ? fees.toFixed(2) : "");
-    setFeeDialogOpen(true);
-  };
-
-  const saveFee = async () => {
-    const amount = Math.max(0, parseFloat(feeAmountValue) || 0);
-    setFeeSaving(true);
-    try {
-      await patchFees({ fees: amount, feeLabel: feeLabelValue.trim() || "Fee", subtotal: sub });
-      invalidate();
-      setFeeDialogOpen(false);
-    } catch { toast({ title: "Failed to save fee", variant: "destructive" }); }
-    finally { setFeeSaving(false); }
-  };
-
-  // Undo for a fee that's really an item someone ordered.
-  const moveFeeToItems = async () => {
-    setFeeSaving(true);
-    try {
-      await apiRequest(`/api/receipts/${receiptId}/items`, "POST", { name: feeLabel, quantity: 1, price: fees.toFixed(2) });
-      await patchFees({ fees: 0, feeLabel: null, subtotal: recon.matches ? sub + fees : sub });
-      invalidate();
-      setFeeDialogOpen(false);
-    } catch { toast({ title: "Couldn't move the fee to items", variant: "destructive" }); }
-    finally { setFeeSaving(false); }
   };
 
   const addItem = async () => {
@@ -2206,7 +2149,7 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
             </div>
             <button
               className="w-full flex items-center gap-1.5 px-4 py-3 text-left hover-elevate active-elevate-2"
-              onClick={openFeeDialog}
+              onClick={() => setFeeDialogOpen(true)}
               data-testid="button-edit-fee"
             >
               <div className="flex-1 min-w-0">
@@ -2292,38 +2235,15 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
         </Button>
       )}
 
-      {/* Fee edit dialog */}
-      <Dialog open={feeDialogOpen} onOpenChange={setFeeDialogOpen}>
-        <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle>Edit fee</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Fees like a district improvement or kitchen fee are split like tax: everyone pays in proportion to what they ordered.
-            </p>
-            <div className="space-y-2">
-              <Label htmlFor="wizard-fee-label">Name on receipt</Label>
-              <Input id="wizard-fee-label" value={feeLabelValue} onChange={e => setFeeLabelValue(e.target.value)} placeholder="e.g., District Improvement Fee" data-testid="input-fee-label" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="wizard-fee-amount">Amount</Label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
-                <Input id="wizard-fee-amount" type="number" step="0.01" min="0" value={feeAmountValue} onChange={e => setFeeAmountValue(e.target.value)} className="pl-6" data-testid="input-fee-amount" />
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline" className="flex-1" onClick={moveFeeToItems} disabled={feeSaving || fees <= 0} data-testid="button-fee-to-items">
-                Move to items
-              </Button>
-              <Button className="flex-1" onClick={saveFee} disabled={feeSaving} data-testid="button-save-fee">
-                Save
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <FeeEditDialog
+        open={feeDialogOpen}
+        onOpenChange={setFeeDialogOpen}
+        label={receipt?.feeLabel ?? null}
+        amount={fees}
+        pending={feeActions.pending}
+        onSave={feeActions.saveFee}
+        onMoveToItems={feeActions.moveFeeToItems}
+      />
     </div>
   );
 }

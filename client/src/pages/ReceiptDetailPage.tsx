@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Search, UserPlus, Phone, BookUser } from "lucide-react";
 import ReceiptItemRow from "@/components/ReceiptItemRow";
 import ItemEditFields from "@/components/ItemEditFields";
+import FeeEditDialog from "@/components/FeeEditDialog";
+import { useReceiptFees } from "@/hooks/useReceiptFees";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import TipCalculator from "@/components/TipCalculator";
 import { loadScanFacts } from "@/lib/scanFacts";
@@ -746,6 +748,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   });
 
   const deleteItemMutation = useDeleteReceiptItem(receiptId);
+  const feeActions = useReceiptFees(receiptId, receipt, items);
+  const [feeDialogOpen, setFeeDialogOpen] = useState(false);
 
   const bulkAssignMutation = useMutation({
     mutationFn: async ({ itemIds, assignedTo, assignedQuantities }: { itemIds: string[]; assignedTo: string[]; assignedQuantities: Record<string, number> }) => {
@@ -1422,7 +1426,18 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
             <span>·</span>
             {fees > 0 && (
               <>
-                <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
+                {selectedTab === "all" ? (
+                  <button
+                    className="flex items-center gap-1 hover-elevate active-elevate-2 rounded"
+                    onClick={() => setFeeDialogOpen(true)}
+                    data-testid="button-edit-fee"
+                  >
+                    <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
+                    <Pencil className="h-2.5 w-2.5" />
+                  </button>
+                ) : (
+                  <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
+                )}
                 <span>·</span>
               </>
             )}
@@ -1664,8 +1679,23 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
           onChange={setEditItemData}
           idPrefix="edit-item"
           categoryTestidPrefix="category"
+          onMakeFee={selectedItemId ? () => {
+            const item = items.find(i => i.id === selectedItemId);
+            setEditBottomSheetOpen(false);
+            if (item) feeActions.convertItemToFee(item);
+          } : undefined}
         />
       </BottomSheet>
+
+      <FeeEditDialog
+        open={feeDialogOpen}
+        onOpenChange={setFeeDialogOpen}
+        label={receipt?.feeLabel ?? null}
+        amount={fees}
+        pending={feeActions.pending}
+        onSave={feeActions.saveFee}
+        onMoveToItems={feeActions.moveFeeToItems}
+      />
 
       <AlertDialog open={itemToDelete !== null} onOpenChange={(open) => !open && setItemToDelete(null)}>
         <AlertDialogContent>
