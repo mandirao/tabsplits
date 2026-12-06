@@ -6,6 +6,10 @@ import {
   getPersonTotals,
   describeSubtotalMismatch,
   reconcileItems,
+  checkBill,
+  billLooksRight,
+  findLowTotals,
+  getTipPercent,
   type SplittableItem,
 } from "./splitMath";
 
@@ -129,4 +133,85 @@ test("a mismatched bill still splits, and the shortfall is visible rather than h
   // the gap to the $65 bill is exactly what the warning describes.
   assert.equal(allocated, cents(40 + 4 + 8));
   assert.ok(describeSubtotalMismatch(items, 50));
+});
+
+// ─── Bill check ────────────────────────────────────────────────────────────
+
+test("checkBill: fully assigned bill with matching tip looks right", () => {
+  const items = [
+    { name: "Burger", price: "20.00", assignedTo: ["a"] },
+    { name: "Salad", price: "10.00", assignedTo: ["b"] },
+  ];
+  const check = checkBill(items, { subtotal: 30, tax: 3, tip: 6, receiptTip: 6, printedTotal: 39 });
+  assert.equal(check.chargedTotal, 39);
+  assert.equal(check.billTotal, 39);
+  assert.deepEqual(check.problems, []);
+  assert.ok(billLooksRight(check));
+});
+
+test("checkBill: an unassigned item shows up as a named, dollar-sized problem", () => {
+  const items = [
+    { name: "Burger", price: "20.00", assignedTo: ["a"] },
+    { name: "Lychee Martini", price: "14.00", assignedTo: [] },
+  ];
+  const check = checkBill(items, { subtotal: 34, tax: 0, tip: 0 });
+  assert.deepEqual(check.problems, [{ kind: "unassigned", amount: 14, itemNames: ["Lychee Martini"] }]);
+  assert.equal(check.shortfall, 14);
+  assert.ok(!billLooksRight(check));
+});
+
+test("checkBill: a 2% tip against a 22% receipt gratuity is flagged (the 2.0% bug)", () => {
+  const items = [{ name: "Dinner", price: "195.00", assignedTo: ["a", "b"] }];
+  const check = checkBill(items, { subtotal: 195, tax: 23.1, tip: 3.94, receiptTip: 42.9, printedTotal: 261 });
+  assert.deepEqual(check.problems, [{ kind: "tip-below-receipt", chosenTip: 3.94, receiptTip: 42.9 }]);
+  assert.equal(check.billTotal, 261);
+  assert.equal(check.chargedTotal, 222.04);
+  assert.equal(check.shortfall, 38.96);
+});
+
+test("checkBill: a tip above the receipt gratuity is the organizer's choice, not a problem", () => {
+  const items = [{ name: "Dinner", price: "100.00", assignedTo: ["a"] }];
+  const check = checkBill(items, { subtotal: 100, tax: 0, tip: 25, receiptTip: 20 });
+  assert.deepEqual(check.problems, []);
+});
+
+test("checkBill: a receipt with no gratuity doesn't false-alarm when the organizer adds a tip", () => {
+  const items = [{ name: "Dinner", price: "100.00", assignedTo: ["a"] }];
+  // Printed total is before tip; the organizer adds 20% on top.
+  const check = checkBill(items, { subtotal: 100, tax: 8, tip: 20, receiptTip: 0, printedTotal: 108 });
+  assert.deepEqual(check.problems, []);
+  assert.equal(check.billTotal, 128);
+  assert.ok(billLooksRight(check));
+});
+
+test("checkBill: a misread subtotal shows as a gap against the printed total", () => {
+  const items = [{ name: "Dinner", price: "90.00", assignedTo: ["a"] }];
+  const check = checkBill(items, { subtotal: 90, tax: 8, tip: 18, printedTotal: 108 });
+  assert.deepEqual(check.problems, [{ kind: "printed-total-gap", receiptMath: 98, printedTotal: 108 }]);
+});
+
+test("findLowTotals flags someone charged far less than everyone else", () => {
+  const totals = new Map([
+    ["a", { subtotal: 0, tax: 0, tip: 0, total: 48 }],
+    ["b", { subtotal: 0, tax: 0, tip: 0, total: 52 }],
+    ["c", { subtotal: 0, tax: 0, tip: 0, total: 0.43 }],
+    ["d", { subtotal: 0, tax: 0, tip: 0, total: 40 }],
+  ]);
+  assert.deepEqual([...findLowTotals(totals, ["a", "b", "c", "d"])], ["c"]);
+});
+
+test("findLowTotals stays quiet with too few people to compare", () => {
+  const totals = new Map([
+    ["a", { subtotal: 0, tax: 0, tip: 0, total: 48 }],
+    ["b", { subtotal: 0, tax: 0, tip: 0, total: 1 }],
+  ]);
+  assert.equal(findLowTotals(totals, ["a", "b"]).size, 0);
+});
+
+test("getTipPercent rounds to a whole percent of the subtotal", () => {
+  // $42.90 gratuity on a $198.90 subtotal (incl. a 2% fee) reads as 22%
+  assert.equal(getTipPercent(42.9, 198.9), 22);
+  assert.equal(getTipPercent(3.98, 198.9), 2);
+  assert.equal(getTipPercent(0, 100), 0);
+  assert.equal(getTipPercent(10, 0), null);
 });

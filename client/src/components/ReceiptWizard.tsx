@@ -34,10 +34,11 @@ import ItemEditFields from "@/components/ItemEditFields";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import QRCodeLib from "qrcode";
 import type { Receipt, ReceiptItem, Person } from "@shared/schema";
-import { getItemLineTotal, getPersonItemShare, getPersonTotals, describeSubtotalMismatch, reconcileItems } from "@shared/splitMath";
+import { getItemLineTotal, getItemShares, getPersonItemShare, getPersonTotals, describeSubtotalMismatch, reconcileItems, checkBill, billLooksRight, findLowTotals, type BillCheck } from "@shared/splitMath";
 import { CAT_LABELS, CAT_LABELS_SINGULAR, getInitials, PERSON_COLORS } from "@/lib/categories";
-import { gcd } from "@/lib/receiptSummary";
+import { gcd, firstNameOnly as firstName } from "@/lib/receiptSummary";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
+import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -57,6 +58,20 @@ const STEP_SUBTITLES = [
 ];
 
 type DiningFormat = "family" | "courses" | "mixed";
+
+/** Plain-language lines for the review step's bill check. */
+function describeBillProblems(check: BillCheck): string[] {
+  return check.problems.map(p => {
+    switch (p.kind) {
+      case "unassigned":
+        return `$${p.amount.toFixed(2)} in items isn't charged to anyone: ${p.itemNames.join(", ")}.`;
+      case "tip-below-receipt":
+        return `The tip is $${p.chosenTip.toFixed(2)}, but the receipt already charged $${p.receiptTip.toFixed(2)}. You'd cover the $${(p.receiptTip - p.chosenTip).toFixed(2)} difference.`;
+      case "printed-total-gap":
+        return `The receipt total is $${p.printedTotal.toFixed(2)}, but its subtotal, tax and tip add up to $${p.receiptMath.toFixed(2)}. A line may have been misread.`;
+    }
+  });
+}
 
 const SERVICE_CHARGE_TERMS = ["gratuity", "service charge", "service fee", "auto-grat", "auto grat", "autogratuity"];
 
@@ -111,6 +126,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // Step 6 review
   const [reviewPersonIdx, setReviewPersonIdx] = useState(0);
+  const [reviewedIds, setReviewedIds] = useState<Set<string>>(new Set());
+  const [billWarningOpen, setBillWarningOpen] = useState(false);
+  const [scanFacts, setScanFacts] = useState<ScanFacts | null>(null);
 
   // Step 5 tip
   const [tipPct, setTipPct] = useState(20);
@@ -151,6 +169,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       setAutoAssignDone(false);
       setAutoAdvanceMode(true);
       setSeqProcessed(new Set());
+      setReviewPersonIdx(0);
+      setReviewedIds(new Set());
+      setScanFacts(loadScanFacts(initialReceiptId ?? null));
     }
   }, [open, initialReceiptId]);
 
@@ -263,6 +284,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           });
         }
       }
+
+      const facts: ScanFacts = { receiptTip: Number(response.tip) || 0, printedTotal: Number(response.total) || 0 };
+      saveScanFacts(newReceipt.id, facts);
+      setScanFacts(facts);
 
       const rotatedDataUrl = `data:image/jpeg;base64,${base64Image}`;
       trySessionStore(`scanned_image_${newReceipt.id}`, rotatedDataUrl);
@@ -389,6 +414,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     setNewPersonPhone("");
     setIsAddingPerson(true);
   };
+
+  const pendingNewDinerName = isAddingPerson && addMode === "manual"
+    ? [newPersonName.trim(), newPersonLastName.trim()].filter(Boolean).join(" ")
+    : "";
 
   const addPersonMutation = useMutation({
     mutationFn: async ({ name, phone }: { name: string; phone?: string }) => {
@@ -620,6 +649,31 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // ─── Navigation ───────────────────────────────────────────────────────────
   const handleNext = async () => {
+    if (step === 3 && pendingNewDinerName) {
+      // A name typed into "New diner" but never confirmed with "Add diner"
+      // used to be thrown away by Continue, so that person was missing from
+      // every assign sheet.
+      try {
+        await addPersonMutation.mutateAsync({ name: pendingNewDinerName, phone: newPersonPhone.trim() || undefined });
+        await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
+      } catch {
+        return; // onError already showed a toast; stay on this step
+      }
+    }
+    if (step === 6) {
+      // Walk through each diner before leaving the review, so a $0.43 total
+      // gets looked at instead of skipped.
+      const current = peopleWithColors[reviewPersonIdx];
+      const reviewed = new Set(reviewedIds);
+      if (current) reviewed.add(current.id);
+      setReviewedIds(reviewed);
+      const remaining = peopleWithColors.findIndex((p, i) => i !== reviewPersonIdx && !reviewed.has(p.id));
+      if (remaining !== -1 && nextUnreviewedIdx !== -1) {
+        setReviewPersonIdx(nextUnreviewedIdx);
+        return;
+      }
+      if (!billOk) { setBillWarningOpen(true); return; }
+    }
     if (step === 5) saveTip(); // fire-and-forget — don't block step transition
     if (step === 7) savePayer(); // fire-and-forget — don't block step transition
     if (step === 8) { onClose(receiptId ?? undefined, true); return; }
@@ -629,6 +683,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const nextDisabled = (() => {
     if (step === 0) return !previewUrl || isScanning;
     if (step === 2) return !diningFormat;
+    if (step === 3) return addPersonMutation.isPending;
     return false;
   })();
 
@@ -646,6 +701,24 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     SERVICE_CHARGE_TERMS.some(term => i.name.toLowerCase().includes(term))
   );
   const assignedCount = items.filter(i => (i.assignedTo as string[])?.length > 0).length;
+
+  // Review (step 6): uses the tip chosen on step 5 (tipAmt), not receipt.tip,
+  // which is still the pre-save value while saveTip is in flight.
+  const reviewTotals = getPersonTotals(items, { subtotal: sub, tax, tip: tipAmt });
+  const billCheck = checkBill(items, {
+    subtotal: sub, tax, tip: tipAmt,
+    receiptTip: scanFacts?.receiptTip, printedTotal: scanFacts?.printedTotal,
+  });
+  const billOk = billLooksRight(billCheck);
+  const lowTotalIds = findLowTotals(reviewTotals, peopleWithColors.map(p => p.id));
+  const nextUnreviewedIdx = (() => {
+    const n = peopleWithColors.length;
+    for (let k = 1; k <= n; k++) {
+      const i = (reviewPersonIdx + k) % n;
+      if (!reviewedIds.has(peopleWithColors[i].id)) return i;
+    }
+    return -1;
+  })();
 
   return (
     <div className="fixed inset-0 z-50 bg-background flex flex-col" data-testid="wizard-overlay">
@@ -1020,7 +1093,16 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         {/* ────────────────────────────── STEP 5: TIP ────────────────────────────── */}
         {step === 5 && (
           <div className="p-4 space-y-4">
-            {hasServiceCharge && (
+            {(scanFacts?.receiptTip ?? 0) > 0 && (
+              <div className="flex items-start gap-3 p-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800" data-testid="note-receipt-gratuity">
+                <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
+                <p className="text-sm text-blue-800 dark:text-blue-200">
+                  <strong>This receipt already includes a ${scanFacts!.receiptTip.toFixed(2)} tip</strong>
+                  {sub > 0 && <> ({Math.round((scanFacts!.receiptTip / sub) * 100)}%)</>}. It's filled in below. Only change it if the restaurant didn't actually charge it.
+                </p>
+              </div>
+            )}
+            {hasServiceCharge && !((scanFacts?.receiptTip ?? 0) > 0) && (
               <div className="flex items-start gap-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
                 <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0 mt-0.5" />
                 <div>
@@ -1036,6 +1118,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               tipAmount={tipAmt}
               onTipPercentageChange={setTipPct}
               onTipAmountChange={setTipAmt}
+              receiptTip={scanFacts?.receiptTip ?? 0}
             />
 
             {/* Summary */}
@@ -1043,7 +1126,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               <CardContent className="p-4 space-y-2">
                 <div className="flex justify-between text-sm"><span className="text-muted-foreground">Subtotal</span><span>${sub.toFixed(2)}</span></div>
                 <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tax</span><span>${tax.toFixed(2)}</span></div>
-                <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tip ({tipPct.toFixed(0)}%)</span><span>${tipAmt.toFixed(2)}</span></div>
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tip ({Math.round(tipPct)}%)</span><span>${tipAmt.toFixed(2)}</span></div>
                 <div className="flex justify-between font-semibold border-t pt-2 mt-1"><span>Total</span><span>${(sub + tax + tipAmt).toFixed(2)}</span></div>
               </CardContent>
             </Card>
@@ -1053,14 +1136,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
         {/* ────────────────────────────── STEP 6: REVIEW ────────────────────────────── */}
         {step === 6 && (() => {
-          const tipFromReceipt = parseFloat(receipt?.tip ?? "0") || tipAmt;
-          const taxFromReceipt = parseFloat(receipt?.tax ?? "0") || 0;
-
-          // Same calculation the shared link shows diners.
-          const personTotalsMap = getPersonTotals(items, { subtotal: sub, tax: taxFromReceipt, tip: tipFromReceipt });
-
-          const unassignedItems = items.filter(i => !(i.assignedTo as string[])?.length);
-
           const currentPerson = peopleWithColors[reviewPersonIdx] ?? peopleWithColors[0];
 
           if (!currentPerson) {
@@ -1072,39 +1147,76 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             );
           }
 
-          const currentTotals = personTotalsMap.get(currentPerson.id) ?? { subtotal: 0, tax: 0, tip: 0, total: 0 };
+          const currentTotals = reviewTotals.get(currentPerson.id) ?? { subtotal: 0, tax: 0, tip: 0, total: 0 };
           const personSubtotal = currentTotals.subtotal;
           const personTaxTip = currentTotals.tax + currentTotals.tip;
           const personTotal = currentTotals.total;
           const personItems = items.filter(i =>
             (i.assignedTo as string[])?.includes(currentPerson.id)
           );
+          const isLow = lowTotalIds.has(currentPerson.id) || personItems.length === 0;
+          const problemLines = describeBillProblems(billCheck);
+          const reviewedCount = peopleWithColors.filter(p => reviewedIds.has(p.id)).length;
 
           return (
             <div className="p-4 space-y-4">
-              {unassignedItems.length > 0 && (
-                <div className="flex items-start gap-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-3">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    <strong>{unassignedItems.length} item{unassignedItems.length > 1 ? "s" : ""}</strong> not yet assigned — {unassignedItems.map(i => i.name).join(", ")}
+              {/* Bill check: what diners will pay vs what the bill was */}
+              <div
+                className={`rounded-lg border p-3 space-y-2 ${billOk
+                  ? "bg-green-50 border-green-200 dark:bg-green-950/30 dark:border-green-800"
+                  : "bg-red-50 border-red-200 dark:bg-red-950/40 dark:border-red-800"}`}
+                data-testid="card-bill-check"
+              >
+                <div className="flex items-center gap-2">
+                  {billOk
+                    ? <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400 flex-shrink-0" />
+                    : <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400 flex-shrink-0" />}
+                  <p className={`text-sm font-semibold ${billOk ? "text-green-800 dark:text-green-200" : "text-red-800 dark:text-red-200"}`}>
+                    {billOk
+                      ? "Everyone's totals add up to the bill"
+                      : billCheck.shortfall >= 0.01
+                        ? `You'd be short $${billCheck.shortfall.toFixed(2)}`
+                        : "Something doesn't match the receipt"}
                   </p>
                 </div>
-              )}
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <p className="text-muted-foreground">Charged to diners</p>
+                    <p className="text-base font-semibold tabular-nums" data-testid="text-charged-total">${billCheck.chargedTotal.toFixed(2)}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{scanFacts?.printedTotal ? "Bill (from receipt)" : "Bill total"}</p>
+                    <p className="text-base font-semibold tabular-nums" data-testid="text-bill-total">${billCheck.billTotal.toFixed(2)}</p>
+                  </div>
+                </div>
+                {problemLines.length > 0 && (
+                  <ul className="space-y-1 text-xs text-red-800 dark:text-red-200 list-disc pl-4" data-testid="list-bill-problems">
+                    {problemLines.map(line => <li key={line}>{line}</li>)}
+                  </ul>
+                )}
+              </div>
 
               {/* Person pill tab bar */}
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Check each person</span>
+                <span className="tabular-nums" data-testid="text-review-progress">{reviewedCount} of {peopleWithColors.length} checked</span>
+              </div>
               <div className="-mx-4 px-4 overflow-x-auto scrollbar-hide">
                 <div className="flex gap-2 min-w-max pb-0.5">
                   {peopleWithColors.map((p, i) => {
                     const active = i === reviewPersonIdx;
+                    const done = reviewedIds.has(p.id);
+                    const flagged = lowTotalIds.has(p.id);
                     return (
                       <button key={p.id} type="button" onClick={() => setReviewPersonIdx(i)}
                         className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium border transition-colors flex-shrink-0 whitespace-nowrap ${active ? "text-white border-transparent" : "border-border text-foreground hover-elevate"}`}
                         style={active ? { backgroundColor: p.color, borderColor: p.color } : undefined}
                         data-testid={`button-review-tab-${i}`}>
-                        {!active && (
-                          <div className="w-3.5 h-3.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />
-                        )}
+                        {done
+                          ? <Check className={`h-3.5 w-3.5 flex-shrink-0 ${active ? "text-white" : "text-green-600"}`} />
+                          : !active && <div className="w-3.5 h-3.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />}
                         {p.name}
+                        {flagged && <AlertTriangle className={`h-3.5 w-3.5 flex-shrink-0 ${active ? "text-white" : "text-amber-500"}`} />}
                       </button>
                     );
                   })}
@@ -1114,6 +1226,22 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               {/* Person bill card */}
               <Card>
                 <CardContent className="p-4">
+                  <div className="flex items-baseline justify-between mb-2">
+                    <p className="text-base font-semibold truncate">{currentPerson.name}</p>
+                    <p className="text-2xl font-bold tabular-nums" data-testid="text-review-person-total">${personTotal.toFixed(2)}</p>
+                  </div>
+
+                  {isLow && (
+                    <div className="flex items-start gap-2 mb-3 p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800" data-testid="warning-low-total">
+                      <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                      <p className="text-xs text-amber-800 dark:text-amber-200">
+                        {personItems.length === 0
+                          ? `${firstName(currentPerson.name)} isn't charged for anything. Missing an item?`
+                          : `${firstName(currentPerson.name)}'s total is much lower than everyone else's. Missing a drink or dish?`}
+                      </p>
+                    </div>
+                  )}
+
                   {personItems.length === 0 ? (
                     <p className="text-sm text-muted-foreground text-center py-4">No items assigned yet</p>
                   ) : (
@@ -1143,6 +1271,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                             {/* Main: name + price, edit pencil inline next to the title */}
                             <div className="flex-1 py-2 min-w-0">
                               <div className="flex items-center gap-1.5">
+                                {(item.quantity ?? 1) > 1 && (
+                                  <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 tabular-nums flex-shrink-0">{item.quantity}×</span>
+                                )}
                                 {fractionLabel && (
                                   <span className="text-xs text-muted-foreground font-medium tabular-nums flex-shrink-0">{fractionLabel}</span>
                                 )}
@@ -1197,16 +1328,12 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
                   <div className="mt-3 pt-3 border-t space-y-1.5">
                     <div className="flex justify-between text-sm text-muted-foreground">
-                      <span>Subtotal</span>
+                      <span>Items</span>
                       <span>${personSubtotal.toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-sm text-muted-foreground">
                       <span>Tax + tip share</span>
                       <span>${personTaxTip.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between font-semibold text-base pt-1.5 border-t">
-                      <span>Total</span>
-                      <span>${personTotal.toFixed(2)}</span>
                     </div>
                   </div>
                 </CardContent>
@@ -1355,7 +1482,13 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         )}
         {step > 0 && step < 8 && (
           <Button className="flex-1 h-12" onClick={handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
-            {tipSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
+            {tipSaving
+              ? <Loader2 className="h-4 w-4 animate-spin" />
+              : step === 3 && pendingNewDinerName
+                ? <span className="truncate">Add {firstName(pendingNewDinerName)} &amp; continue</span>
+              : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
+                ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
+                : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
         )}
         {step === 8 && (
@@ -1542,8 +1675,53 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 }
               : undefined;
 
+            const singleItem = assignSheet?.itemIds.length === 1 ? items.find(i => i.id === assignSheet.itemIds[0]) : undefined;
+            const sheetQty = singleItem ? (drawerQtyOverrides[singleItem.id] ?? singleItem.quantity ?? 1) : 1;
+            const quantityCallout = singleItem && sheetQty > 1 ? (() => {
+              const lineTotal = getItemLineTotal(singleItem);
+              const unitPrice = lineTotal / sheetQty;
+              const shares = getItemShares({ price: lineTotal, assignedTo: assignPeople, assignedQuantities });
+              // 1, 0.5, 0.33: drops trailing zeros
+              const fmtUnits = (n: number) => String(Math.round(n * 100) / 100);
+              return (
+                <div className="rounded-lg border-2 border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-3 space-y-1.5" data-testid="callout-multi-quantity">
+                  <p className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                    {sheetQty} on this line · ${unitPrice.toFixed(2)} each
+                  </p>
+                  {assignPeople.length === 0 ? (
+                    <p className="text-xs text-amber-800 dark:text-amber-200">
+                      Pick everyone who had one. If two people shared one, use "Adjust amounts" so the other {sheetQty === 2 ? "one goes" : "ones go"} to whoever had {sheetQty === 2 ? "it" : "them"}.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-amber-800 dark:text-amber-200" data-testid="text-multi-quantity-preview">
+                      {assignPeople.map(pid => {
+                        const person = peopleWithColors.find(p => p.id === pid);
+                        const units = unitPrice > 0 ? (shares[pid] ?? 0) / unitPrice : 0;
+                        return `${person ? firstName(person.name) : "?"} pays for ${fmtUnits(units)}`;
+                      }).join(" · ")}
+                    </p>
+                  )}
+                </div>
+              );
+            })() : null;
+
             return (
+              <>
+              {quantityCallout}
               <AssignPersonSheetBody
+                addPersonSlot={
+                  <InlineAddDiner
+                    pending={addPersonMutation.isPending}
+                    onAdd={async (name) => {
+                      const person = await addPersonMutation.mutateAsync({ name });
+                      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
+                      setAssignPeople(prev => [...prev, person.id]);
+                      if (Object.keys(assignedQuantities).length > 0) {
+                        setAssignedQuantities(prev => ({ ...prev, [person.id]: 1 }));
+                      }
+                    }}
+                  />
+                }
                 people={peopleWithColors}
                 selectedPeople={assignPeople}
                 assignedQuantities={assignedQuantities}
@@ -1552,6 +1730,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 resetKey={assignSheet?.itemIds.join(",") ?? null}
                 getChipAnnotation={getAnnotation}
               />
+              </>
             );
           })()}
 
@@ -1627,6 +1806,38 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Leaving the review with a known problem: allowed, but never silently. */}
+      <AlertDialog open={billWarningOpen} onOpenChange={setBillWarningOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {billCheck.shortfall >= 0.01
+                ? `Diners would pay $${billCheck.shortfall.toFixed(2)} less than the bill`
+                : "This tab doesn't match the receipt"}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>Charged to diners: <strong>${billCheck.chargedTotal.toFixed(2)}</strong> · Bill: <strong>${billCheck.billTotal.toFixed(2)}</strong></p>
+                <ul className="list-disc pl-4 space-y-1">
+                  {describeBillProblems(billCheck).map(line => <li key={line}>{line}</li>)}
+                  {billCheck.problems.length === 0 && <li>The totals differ by more than rounding.</li>}
+                </ul>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-bill-warning-fix">Go back and fix</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => { setBillWarningOpen(false); setStep(7); }}
+              data-testid="button-bill-warning-continue"
+              className="bg-muted text-foreground hover:bg-muted/80"
+            >
+              Continue anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1964,8 +2175,11 @@ function AssignCategorySection({ label, items, assigned, peopleWithColors, getPe
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1 min-w-0">
-                    {qty > 1 && !nameHasCount && (
-                      <span className="text-muted-foreground font-medium text-sm flex-shrink-0">{qty}×</span>
+                    {qty > 1 && (
+                      <span className="text-xs font-bold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 tabular-nums flex-shrink-0"
+                        data-testid={`badge-qty-${item.id}`}>
+                        {qty}×
+                      </span>
                     )}
                     <p className="text-sm truncate">{item.name}</p>
                     <button type="button"
@@ -2008,5 +2222,46 @@ function AssignCategorySection({ label, items, assigned, peopleWithColors, getPe
         })}
       </div>
     </div>
+  );
+}
+
+/**
+ * "+ Add diner" chip for the assign sheet: someone forgotten on the diners
+ * step can be added (and selected) without leaving the wizard.
+ */
+function InlineAddDiner({ pending, onAdd }: { pending: boolean; onAdd: (name: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+
+  const submit = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    try {
+      await onAdd(trimmed);
+      setName("");
+      setEditing(false);
+    } catch { /* the mutation's onError already showed a toast */ }
+  };
+
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => setEditing(true)}
+        className="flex items-center gap-1.5 px-3 h-9 rounded-full text-sm font-medium border border-dashed border-border text-muted-foreground hover-elevate"
+        data-testid="button-sheet-add-diner">
+        <UserPlus className="h-3.5 w-3.5" /> Add diner
+      </button>
+    );
+  }
+  return (
+    <form className="flex items-center gap-1.5 w-full" onSubmit={e => { e.preventDefault(); submit(); }}>
+      <Input autoFocus placeholder="Name" value={name} onChange={e => setName(e.target.value)}
+        className="h-9 flex-1" data-testid="input-sheet-add-diner" />
+      <Button type="submit" size="sm" className="h-9" disabled={!name.trim() || pending} data-testid="button-sheet-add-diner-save">
+        {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add"}
+      </Button>
+      <Button type="button" size="icon" variant="ghost" className="h-9 w-9" onClick={() => { setEditing(false); setName(""); }}>
+        <X className="h-4 w-4" />
+      </Button>
+    </form>
   );
 }

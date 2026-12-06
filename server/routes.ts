@@ -27,6 +27,7 @@ import { registerObjectStorageRoutes } from "./objectStorage";
 import { canAttachImageUrl } from "./objectAccess";
 import { replaceReceiptContentsSchema } from "./receiptWrites";
 import { reconcileItems } from "../shared/splitMath";
+import { RECEIPT_SCAN_PROMPT, normalizeScanResult } from "./receiptScan";
 import bcrypt from "bcrypt";
 
 const openai = new OpenAI({
@@ -313,44 +314,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             content: [
               {
                 type: "text",
-                text: `Analyze this restaurant receipt image and extract ALL information in JSON format:
-{
-  "restaurantName": "name of restaurant",
-  "items": [
-    {"name": "item name", "quantity": 1, "price": 12.99}
-  ],
-  "subtotal": 0.00,
-  "tax": 0.00,
-  "tip": 0.00,
-  "total": 0.00
-}
-
-CRITICAL REQUIREMENTS:
-1. Extract EVERY SINGLE food/drink item - do not skip any items
-2. Count items carefully and double-check you captured them all
-3. Use exact item names from the receipt
-4. Parse quantities if shown (e.g., "2x Burger" = quantity: 2)
-5. All prices must be numbers, not strings
-6. "price" is always the TOTAL price for that line as printed on the receipt (i.e. it already covers every unit in "quantity") — NOT a per-unit price. E.g. a line reading "2 Burger ... 24.00" must be {"name": "Burger", "quantity": 2, "price": 24.00}, not price: 12.00.
-
-AUTO-GRATUITY / INCLUDED TIP DETECTION (very important):
-- Look for line items labeled: "Gratuity", "Auto Gratuity", "Auto-Grat", "Service Charge", "Mandatory Gratuity", "Suggested Gratuity", "Included Tip", or any similar label
-- If found as a LINE ITEM: do NOT include it in the items array. Instead, put its amount in the "tip" field
-- If found in the subtotal section or as a separate charge after subtotal: capture the amount in the "tip" field
-- If the subtotal label says something like "Subtotal (incl. 18% gratuity)" or similar, try to back-calculate the gratuity amount and put it in "tip"
-- If a separate tip/gratuity line AND a customer-added tip both appear, sum them into the "tip" field
-- If no tip or gratuity appears anywhere on the receipt, set tip to 0
-
-ITEMS LIST:
-- Skip ONLY: order numbers, dates, phone numbers, addresses, headers/footers, tax lines, and any gratuity/tip/service charge lines (those go in "tip")
-- Do NOT skip modifiers, add-ons, or substitutions that have a price
-- If the same item name appears on multiple lines (e.g. "2x Lychee Martini" and "1x Lychee Martini"), COMBINE them into a single entry with the total quantity and the combined total price
-
-MATH VERIFICATION:
-- sum of item.price (each already a line total) should equal subtotal (before tax/tip)
-- subtotal + tax + tip should equal total
-
-Return ONLY the JSON object, no additional text.`
+                text: RECEIPT_SCAN_PROMPT
               },
               {
                 type: "image_url",
@@ -370,60 +334,7 @@ Return ONLY the JSON object, no additional text.`
 
       const data = JSON.parse(jsonMatch[0]);
 
-      const GRATUITY_PATTERN = /auto.?grat|gratuity|service.?charge|mandatory.?grat|suggested.?grat|included.?tip|auto.?tip/i;
-      if (Array.isArray(data.items)) {
-        const gratItems: any[] = [];
-        const cleanItems: any[] = [];
-        for (const item of data.items) {
-          if (GRATUITY_PATTERN.test(String(item.name ?? ""))) {
-            gratItems.push(item);
-          } else {
-            cleanItems.push(item);
-          }
-        }
-        if (gratItems.length > 0) {
-          const gratTotal = gratItems.reduce((sum: number, it: any) => sum + (Number(it.price) || 0), 0);
-          data.items = cleanItems;
-          data.subtotal = Math.max(0, Number(data.subtotal ?? 0) - gratTotal);
-          const currentTip = Number(data.tip ?? 0);
-          if (currentTip < gratTotal - 0.01) data.tip = currentTip + gratTotal;
-          data.total = Number(data.subtotal) + Number(data.tax ?? 0) + Number(data.tip);
-        }
-      }
-
-      {
-        const s = Number(data.subtotal ?? 0);
-        const x = Number(data.tax ?? 0);
-        const t = Number(data.tip ?? 0);
-        const tot = Number(data.total ?? 0);
-        if (t > 0 && Math.abs((s + x) - tot) < 0.05) {
-          data.subtotal = +(s - t).toFixed(2);
-        }
-      }
-
-      // Merge duplicate item names (same name, possibly split across multiple lines)
-      if (Array.isArray(data.items) && data.items.length > 1) {
-        const normalize = (s: string) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-        const seen: Record<string, { name: string; quantity: number; totalPrice: number }> = {};
-        for (const item of data.items) {
-          const key = normalize(item.name);
-          const qty = Math.max(1, Number(item.quantity) || 1);
-          const linePrice = Number(item.price) || 0;
-          if (seen[key]) {
-            seen[key].quantity += qty;
-            seen[key].totalPrice += linePrice;
-          } else {
-            seen[key] = { name: item.name, quantity: qty, totalPrice: linePrice };
-          }
-        }
-        data.items = Object.values(seen).map(m => ({
-          name: m.name,
-          quantity: m.quantity,
-          price: +m.totalPrice.toFixed(2),
-        }));
-      }
-
-      res.json(data);
+      res.json(normalizeScanResult(data));
     } catch (error: any) {
       console.error("Vision API Error:", error);
       res.status(500).json({ message: error.message || "Failed to scan receipt" });

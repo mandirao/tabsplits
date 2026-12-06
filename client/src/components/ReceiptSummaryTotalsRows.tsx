@@ -2,6 +2,7 @@ export default function ReceiptSummaryTotalsRows({
   subtotal,
   tax,
   tip,
+  tipPercent,
   total,
   totalTestId,
   subtotalTestId,
@@ -11,6 +12,8 @@ export default function ReceiptSummaryTotalsRows({
   subtotal: number;
   tax: number;
   tip: number;
+  /** The bill's tip rate (whole percent), shown so guests can check it; null hides it. */
+  tipPercent: number | null;
   total: number;
   totalTestId: string;
   subtotalTestId?: string;
@@ -28,7 +31,9 @@ export default function ReceiptSummaryTotalsRows({
         <span data-testid={taxTestId}>${tax.toFixed(2)}</span>
       </div>
       <div className="flex justify-between text-sm">
-        <span className="text-muted-foreground">Tip</span>
+        <span className="text-muted-foreground">
+          Tip{tipPercent !== null && <span data-testid={tipTestId ? `${tipTestId}-percent` : undefined}> ({tipPercent}%)</span>}
+        </span>
         <span data-testid={tipTestId}>${tip.toFixed(2)}</span>
       </div>
       <div className="flex justify-between text-lg font-bold pt-2 border-t">

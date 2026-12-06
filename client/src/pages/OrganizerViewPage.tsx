@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { Receipt, ReceiptItem, Person, Payment } from "@shared/schema";
-import { getPersonTotals } from "@shared/splitMath";
+import { getPersonTotals, getTipPercent } from "@shared/splitMath";
 import { useLocation } from "wouter";
 import { getDisplayNames } from "@/lib/personDisplay";
 import { firstNameOnly, getPeopleWithColors } from "@/lib/receiptSummary";
@@ -58,6 +58,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
   const tax = parseFloat(receipt.tax) || 0;
   const tip = parseFloat(receipt.tip) || 0;
   const total = subtotal + tax + tip;
+  const tipPercent = getTipPercent(tip, subtotal);
 
   const personTotals = getPersonTotals(items, { subtotal, tax, tip });
 
@@ -141,6 +142,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
                   subtotal={myTotals.subtotal}
                   tax={myTotals.tax}
                   tip={myTotals.tip}
+                  tipPercent={tipPercent}
                   total={myTotals.total}
                   totalTestId={`text-person-total-${selectedTab}`}
                 />
@@ -166,6 +168,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
                 subtotal={subtotal}
                 tax={tax}
                 tip={tip}
+                tipPercent={tipPercent}
                 total={total}
                 totalTestId="text-receipt-total"
                 subtotalTestId="text-receipt-subtotal"

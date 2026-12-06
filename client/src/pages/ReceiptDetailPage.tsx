@@ -12,6 +12,7 @@ import ReceiptItemRow from "@/components/ReceiptItemRow";
 import ItemEditFields from "@/components/ItemEditFields";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import TipCalculator from "@/components/TipCalculator";
+import { loadScanFacts } from "@/lib/scanFacts";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
 import { ArrowLeft, Users, Share2, QrCode, MessageSquare, Pencil, Trash2, Plus, AlertTriangle, X, Image as ImageIcon, Copy, Check, PieChart, RefreshCw, Sparkles, Wand2, ChevronDown } from "lucide-react";
@@ -387,6 +388,9 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [tipPercentage, setTipPercentage] = useState(20);
   const [selectedTab, setSelectedTab] = useState<string>("all");
   const [tipBottomSheetOpen, setTipBottomSheetOpen] = useState(false);
+  // Tip edits stay local until Save: saving per keystroke let out-of-order
+  // requests leave a half-typed value (e.g. "2" of "22") as the final tip.
+  const [tipDraft, setTipDraft] = useState<{ pct: number; amt: number } | null>(null);
   const [managePeopleBottomSheetOpen, setManagePeopleBottomSheetOpen] = useState(false);
   const [personToDelete, setPersonToDelete] = useState<string | null>(null);
   const [paymentsBottomSheetOpen, setPaymentsBottomSheetOpen] = useState(false);
@@ -787,8 +791,21 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   };
 
 
-  const handleTipChange = (amount: number) => {
-    updateReceiptMutation.mutate({ tip: amount });
+  const openTipEditor = () => {
+    setTipDraft({ pct: tipPercentage, amt: tipAmount });
+    setTipBottomSheetOpen(true);
+  };
+
+  const closeTipEditor = () => {
+    setTipBottomSheetOpen(false);
+    setTipDraft(null);
+  };
+
+  const saveTipDraft = () => {
+    if (tipDraft && Math.abs(tipDraft.amt - tipAmount) >= 0.005) {
+      updateReceiptMutation.mutate({ tip: Math.round(tipDraft.amt * 100) / 100 });
+    }
+    closeTipEditor();
   };
 
   const handleAssignClick = (itemId: string) => {
@@ -1404,7 +1421,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
             {selectedTab === "all" ? (
               <button
                 className="flex items-center gap-1 hover-elevate active-elevate-2 rounded"
-                onClick={() => setTipBottomSheetOpen(true)}
+                onClick={openTipEditor}
                 data-testid="button-edit-tip"
               >
                 <span data-testid="text-receipt-tip">Tip ({tipPercentage.toFixed(0)}%) ${displayTotals.tip.toFixed(2)}</span>
@@ -1802,17 +1819,20 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
 
       <BottomSheet
         open={tipBottomSheetOpen}
-        onClose={() => setTipBottomSheetOpen(false)}
+        onClose={closeTipEditor}
         title="Edit Tip"
       >
-        <TipCalculator
-          subtotal={subtotal}
-          tipPercentage={tipPercentage}
-          tipAmount={tipAmount}
-          onTipPercentageChange={setTipPercentage}
-          onTipAmountChange={handleTipChange}
-          onSave={() => setTipBottomSheetOpen(false)}
-        />
+        {tipDraft && (
+          <TipCalculator
+            subtotal={subtotal}
+            tipPercentage={tipDraft.pct}
+            tipAmount={tipDraft.amt}
+            onTipPercentageChange={pct => setTipDraft(d => d && { ...d, pct })}
+            onTipAmountChange={amt => setTipDraft(d => d && { ...d, amt })}
+            onSave={saveTipDraft}
+            receiptTip={loadScanFacts(receiptId)?.receiptTip ?? 0}
+          />
+        )}
       </BottomSheet>
 
       <BottomSheet
