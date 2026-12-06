@@ -181,7 +181,7 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
     <>
       <Sheet open={open} onOpenChange={(v) => { if (!v) { resetAdd(); } onOpenChange(v); }}>
         <SheetContent side="bottom" className="rounded-t-2xl max-h-[85vh] flex flex-col p-0">
-          <SheetHeader className="px-4 pt-5 pb-3 border-b flex-shrink-0">
+          <SheetHeader className="pl-4 pr-12 pt-5 pb-3 border-b flex-shrink-0">
             <div className="flex items-center justify-between gap-3">
               {isAdding ? (
                 <button
