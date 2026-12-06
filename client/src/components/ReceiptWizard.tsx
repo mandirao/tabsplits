@@ -37,10 +37,12 @@ import { useReceiptFees } from "@/hooks/useReceiptFees";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import QRCodeLib from "qrcode";
 import type { Receipt, ReceiptItem, Person } from "@shared/schema";
-import { getItemLineTotal, getItemShares, getPersonItemShare, getPersonTotals, describeSubtotalMismatch, reconcileItems, checkBill, billLooksRight, findLowTotals, type BillCheck } from "@shared/splitMath";
+import { getItemLineTotal, getItemShares, getPersonTotals, describeSubtotalMismatch, reconcileItems, checkBill, billLooksRight, findLowTotals, type BillCheck } from "@shared/splitMath";
 import { CAT_LABELS, CAT_LABELS_SINGULAR, getInitials, PERSON_COLORS } from "@/lib/categories";
-import { gcd, firstNameOnly as firstName } from "@/lib/receiptSummary";
+import { firstNameOnly as firstName } from "@/lib/receiptSummary";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
+import ReceiptSummaryItemRow from "@/components/ReceiptSummaryItemRow";
+import ReceiptSummaryTotalsRows from "@/components/ReceiptSummaryTotalsRows";
 import { planFormat, suggestFormat, type DiningFormat } from "@shared/diningFormat";
 import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 
@@ -1144,9 +1146,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           }
 
           const currentTotals = reviewTotals.get(currentPerson.id) ?? { subtotal: 0, fees: 0, tax: 0, tip: 0, total: 0 };
-          const personSubtotal = currentTotals.subtotal;
-          const personTaxTip = currentTotals.fees + currentTotals.tax + currentTotals.tip;
-          const personTotal = currentTotals.total;
           const personItems = items.filter(i =>
             (i.assignedTo as string[])?.includes(currentPerson.id)
           );
@@ -1219,16 +1218,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 </div>
               </div>
 
-              {/* Person bill card */}
+              {/* Person bill card: laid out like the receipt summary, total at the bottom */}
               <Card>
-                <CardContent className="p-4">
-                  <div className="flex items-baseline justify-between mb-2">
-                    <p className="text-base font-semibold truncate">{currentPerson.name}</p>
-                    <p className="text-2xl font-bold tabular-nums" data-testid="text-review-person-total">${personTotal.toFixed(2)}</p>
-                  </div>
-
+                <CardContent className="p-0">
                   {isLow && (
-                    <div className="flex items-start gap-2 mb-3 p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800" data-testid="warning-low-total">
+                    <div className="flex items-start gap-2 m-4 mb-0 p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800" data-testid="warning-low-total">
                       <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
                       <p className="text-xs text-amber-800 dark:text-amber-200">
                         {personItems.length === 0
@@ -1238,99 +1232,42 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     </div>
                   )}
 
-                  {personItems.length === 0 ? (
-                    <p className="text-sm text-muted-foreground text-center py-4">No items assigned yet</p>
-                  ) : (
-                    <div className="space-y-1">
-                      {personItems.map(item => {
-                        const share = getPersonItemShare(item, currentPerson.id);
+                  <div className="px-4 pt-2">
+                    {personItems.length === 0 ? (
+                      <p className="text-sm text-muted-foreground text-center py-4">No items assigned yet</p>
+                    ) : (
+                      personItems.map(item => {
                         const assignedTo = (item.assignedTo as string[]) || [];
                         const quantities = (item.assignedQuantities as Record<string, number>) || {};
                         const hasQuantities = assignedTo.some(pid => (quantities[pid] ?? 0) > 0);
-
-                        // Compute the fraction label (e.g. "1/4" or "2/5")
-                        let fractionLabel: string | null = null;
-                        if (assignedTo.length > 1) {
-                          if (hasQuantities) {
-                            const totalWeight = assignedTo.reduce((s, pid) => s + (quantities[pid] ?? 1), 0);
-                            const myWeight = quantities[currentPerson.id] ?? 1;
-                            // Try to express as a simple fraction
-                            const g = gcd(myWeight, totalWeight);
-                            fractionLabel = `${myWeight / g}/${totalWeight / g}`;
-                          } else {
-                            fractionLabel = `1/${assignedTo.length}`;
-                          }
-                        }
-
                         return (
-                          <div key={item.id} className="flex items-center">
-                            {/* Main: name + price, edit pencil inline next to the title */}
-                            <div className="flex-1 py-2 min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                {(item.quantity ?? 1) > 1 && (
-                                  <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 tabular-nums flex-shrink-0">{item.quantity}×</span>
-                                )}
-                                {fractionLabel && (
-                                  <span className="text-xs text-muted-foreground font-medium tabular-nums flex-shrink-0">{fractionLabel}</span>
-                                )}
-                                <p className="text-sm font-medium leading-tight truncate">{item.name}</p>
-                                <button
-                                  type="button"
-                                  onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
-                                  className="p-1 rounded-md text-muted-foreground hover-elevate active-elevate-2 flex-shrink-0"
-                                  data-testid={`button-review-edit-${item.id}`}
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                              </div>
-                              <p className="text-xs text-muted-foreground">${share.toFixed(2)}</p>
+                          // Tap an item to change who had it.
+                          <button key={item.id} type="button"
+                            onClick={() => { setAutoAdvanceMode(false); openAssignSheet(item.name, [item.id], assignedTo, hasQuantities ? quantities : undefined); }}
+                            className="w-full flex items-center gap-1 text-left -mx-2 px-2 rounded-md hover-elevate active-elevate-2"
+                            data-testid={`button-review-item-${item.id}`}>
+                            <div className="flex-1 min-w-0">
+                              <ReceiptSummaryItemRow item={item} isAllTab={false} selectedTab={currentPerson.id}
+                                getColorForPerson={getPersonColor} getInitialsForPerson={pid => getInitials(peopleWithColors.find(p => p.id === pid)?.name ?? "")} />
                             </div>
-                            {/* Bubbles — tap to reassign — far right column */}
-                            <button
-                              type="button"
-                              onClick={() => openAssignSheet(item.name, [item.id], assignedTo, hasQuantities ? quantities : undefined)}
-                              className="px-3 py-3 flex items-center justify-center self-stretch hover-elevate active-elevate-2 flex-shrink-0"
-                              data-testid={`button-review-item-${item.id}`}
-                            >
-                              <div className="flex -space-x-1.5">
-                                {assignedTo.length === 0 && (
-                                  <div className="w-7 h-7 rounded-full ring-2 ring-border bg-muted/50 flex items-center justify-center">
-                                    <Users className="h-3 w-3 text-muted-foreground" />
-                                  </div>
-                                )}
-                                {assignedTo.slice(0, 3).map(pid => {
-                                  const person = peopleWithColors.find(p => p.id === pid);
-                                  if (!person) return null;
-                                  return (
-                                    <div key={pid}
-                                      className="w-7 h-7 rounded-full text-white text-xs font-semibold flex items-center justify-center ring-2 ring-background"
-                                      style={{ backgroundColor: person.color }}>
-                                      {getInitials(person.name)}
-                                    </div>
-                                  );
-                                })}
-                                {assignedTo.length > 3 && (
-                                  <div className="w-7 h-7 rounded-full ring-2 ring-background bg-muted flex items-center justify-center text-xs font-semibold">
-                                    +{assignedTo.length - 3}
-                                  </div>
-                                )}
-                              </div>
-                            </button>
-                          </div>
+                            <ChevronRight className="h-4 w-4 text-muted-foreground/60 flex-shrink-0" />
+                          </button>
                         );
-                      })}
-                    </div>
-                  )}
+                      })
+                    )}
+                  </div>
 
-                  <div className="mt-3 pt-3 border-t space-y-1.5">
-                    <div className="flex justify-between text-sm text-muted-foreground">
-                      <span>Items</span>
-                      <span>${personSubtotal.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between text-sm text-muted-foreground">
-                      <span>{fees > 0 ? "Fees, tax + tip share" : "Tax + tip share"}</span>
-                      <span>${personTaxTip.toFixed(2)}</span>
-                    </div>
+                  <div className="border-t px-4 pt-3 pb-4 space-y-2 mt-1">
+                    <ReceiptSummaryTotalsRows
+                      subtotal={currentTotals.subtotal}
+                      fees={currentTotals.fees}
+                      feeLabel={feeLabel}
+                      tax={currentTotals.tax}
+                      tip={currentTotals.tip}
+                      tipPercent={Math.round(tipPct)}
+                      total={currentTotals.total}
+                      totalTestId="text-review-person-total"
+                    />
                   </div>
                 </CardContent>
               </Card>
