@@ -150,6 +150,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // Step 7 payer
   const [payerId, setPayerId] = useState<string | null>(null);
   const [venmoInput, setVenmoInput] = useState("");
+  const payerSuggestedRef = useRef(false);
 
   // Header: tab name editing, scanned receipt photo, step pill scroller
   const [editingRestaurantName, setEditingRestaurantName] = useState(false);
@@ -188,6 +189,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       autoAssignApplied.current = false;
       hasInitializedFromReceipt.current = false;
       selfAddedRef.current = false;
+      payerSuggestedRef.current = false;
       setAutoAssignDone(false);
       setAutoAdvanceMode(true);
       setSeqProcessed(new Set());
@@ -641,7 +643,25 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     window.location.href = `sms:${person.phone}?body=${encodeURIComponent(msg)}`;
   };
 
-  // ─── Step 6: Payer save ───────────────────────────────────────────────────
+  // ─── Step 7: Payer suggestion ─────────────────────────────────────────────
+  // The logged-in user is matched by name, the same way the Diners step adds them.
+  const selfPersonId = user
+    ? peopleWithColors.find(p => p.name.trim().toLowerCase() === user.name.trim().toLowerCase())?.id ?? null
+    : null;
+
+  // Usually whoever is running the wizard paid, so pre-select them once (never
+  // over a payer that was already saved or picked).
+  useEffect(() => {
+    if (step !== 7 || payerSuggestedRef.current || !receipt || peopleWithColors.length === 0) return;
+    payerSuggestedRef.current = true;
+    if (payerId || receipt.paidById || !selfPersonId) return;
+    const self = peopleWithColors.find(p => p.id === selfPersonId);
+    setPayerId(selfPersonId);
+    setVenmoInput((self as any)?.venmoUsername ?? "");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, receipt, selfPersonId, peopleWithColors.length]);
+
+  // ─── Step 7: Payer save ───────────────────────────────────────────────────
   const savePayer = async () => {
     if (!receiptId || !payerId) return;
     try {
@@ -729,6 +749,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, autoAdvanceMode, autoAssignDone, diningFormat, items, assignSheet, seqProcessed, peopleWithColors.length]);
 
+  // Review: keep the current diner's pill in view as the review moves along the row
+  const reviewPillsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (step !== 6) return;
+    const pill = reviewPillsRef.current?.querySelector<HTMLElement>(`[data-testid="button-review-tab-${reviewPersonIdx}"]`);
+    pill?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [step, reviewPersonIdx]);
+
   // ─── Navigation ───────────────────────────────────────────────────────────
   const handleNext = async () => {
     if (step === 6) {
@@ -761,6 +789,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     if (step === 0) return !previewUrl || isScanning;
     if (step === 2) return addPersonMutation.isPending;
     if (step === 3) return !diningFormat;
+    if (step === 7) return !payerId;
     return false;
   })();
 
@@ -1191,7 +1220,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           const isLow = lowTotalIds.has(currentPerson.id) || personItems.length === 0;
           const problemLines = describeBillProblems(billCheck);
           const unassignedItems = items.filter(i => !((i.assignedTo as string[]) ?? []).length);
-          const reviewedCount = peopleWithColors.filter(p => reviewedIds.has(p.id)).length;
 
           return (
             <div className="p-4 space-y-4">
@@ -1242,12 +1270,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 )}
               </div>
 
-              {/* Person pill tab bar */}
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Check each person</span>
-                <span className="tabular-nums" data-testid="text-review-progress">{reviewedCount} of {peopleWithColors.length} checked</span>
-              </div>
-              <div className="-mx-4 px-4 overflow-x-auto scrollbar-hide">
+              {/* Person pill tab bar: reviewed diners get a tinted fill and a check, like the step pills */}
+              <div ref={reviewPillsRef} className="-mx-4 px-4 overflow-x-auto scrollbar-hide">
                 <div className="flex gap-2 min-w-max pb-0.5">
                   {peopleWithColors.map((p, i) => {
                     const active = i === reviewPersonIdx;
@@ -1255,11 +1279,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     const flagged = lowTotalIds.has(p.id);
                     return (
                       <button key={p.id} type="button" onClick={() => setReviewPersonIdx(i)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium border transition-colors flex-shrink-0 whitespace-nowrap ${active ? "text-white border-transparent" : "border-border text-foreground hover-elevate"}`}
-                        style={active ? { backgroundColor: p.color, borderColor: p.color } : undefined}
-                        data-testid={`button-review-tab-${i}`}>
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium border transition-colors flex-shrink-0 whitespace-nowrap ${active ? "text-white border-transparent" : done ? "border-transparent text-foreground hover-elevate" : "border-border text-foreground hover-elevate"}`}
+                        style={active
+                          ? { backgroundColor: p.color, borderColor: p.color }
+                          : done ? { backgroundColor: `color-mix(in srgb, ${p.color} 22%, transparent)` } : undefined}
+                        data-testid={`button-review-tab-${i}`}
+                        data-reviewed={done || undefined}>
                         {done
-                          ? <Check className={`h-3.5 w-3.5 flex-shrink-0 ${active ? "text-white" : "text-green-600"}`} />
+                          ? <Check className="h-3.5 w-3.5 flex-shrink-0" style={active ? undefined : { color: p.color }} strokeWidth={3} />
                           : !active && <div className="w-3.5 h-3.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />}
                         {p.name}
                         {flagged && <AlertTriangle className={`h-3.5 w-3.5 flex-shrink-0 ${active ? "text-white" : "text-amber-500"}`} />}
@@ -1415,37 +1442,65 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               <CardContent className="p-4">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Who paid the bill?</p>
                 <div className="space-y-2">
-                  {peopleWithColors.map(person => (
-                    <button key={person.id} type="button"
-                      onClick={() => { setPayerId(person.id); setVenmoInput((person as any).venmoUsername ?? ""); }}
-                      className={`w-full flex items-center justify-between p-3 rounded-lg border transition-colors ${payerId === person.id ? "border-primary bg-primary/5" : "border-border hover-elevate"}`}
-                      data-testid={`button-select-payer-${person.id}`}>
-                      <div className="flex items-center gap-3">
-                        <div className="h-9 w-9 rounded-full flex items-center justify-center text-white text-sm font-semibold" style={{ backgroundColor: person.color }}>
-                          {getInitials(person.name)}
-                        </div>
-                        <span className="font-medium">{person.name}</span>
-                      </div>
-                      {payerId === person.id && <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />}
-                    </button>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
+                  {peopleWithColors.map(person => {
+                    const selected = payerId === person.id;
+                    return (
+                      <div key={person.id}
+                        className={`rounded-lg border transition-colors ${selected ? "border-primary bg-primary/5" : "border-border"}`}>
+                        <button type="button"
+                          onClick={() => { if (!selected) { setPayerId(person.id); setVenmoInput((person as any).venmoUsername ?? ""); } }}
+                          className={`w-full flex items-center justify-between p-3 rounded-lg ${selected ? "" : "hover-elevate"}`}
+                          aria-expanded={selected}
+                          data-testid={`button-select-payer-${person.id}`}>
+                          <div className="flex items-center gap-3">
+                            <div className="h-9 w-9 rounded-full flex items-center justify-center text-white text-sm font-semibold" style={{ backgroundColor: person.color }}>
+                              {getInitials(person.name)}
+                            </div>
+                            <span className="font-medium">{person.name}</span>
+                            {person.id === selfPersonId && (
+                              <span className="text-xs text-muted-foreground" data-testid="text-payer-you">(you)</span>
+                            )}
+                          </div>
+                          {selected && <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />}
+                        </button>
 
-            <Card className={!payerId ? "opacity-50" : ""}>
-              <CardContent className="p-4">
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-2">Venmo username (optional)</label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
-                  <Input className="pl-7" placeholder="username" disabled={!payerId} value={venmoInput} onChange={e => setVenmoInput(e.target.value.replace("@", ""))} data-testid="input-venmo-username" />
+                        {/* Venmo drawer: slides open inside the selected payer's row */}
+                        <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${selected ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+                          <div className="overflow-hidden">
+                            {selected && (
+                              <div className="px-3 pb-3 pt-1">
+                                <label htmlFor="input-venmo-username" className="text-xs font-medium text-muted-foreground block mb-1.5">
+                                  {firstName(person.name)}'s Venmo (optional)
+                                </label>
+                                <div className="relative">
+                                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">@</span>
+                                  <Input id="input-venmo-username" className="pl-7 bg-background" placeholder="username" value={venmoInput}
+                                    onChange={e => setVenmoInput(e.target.value.replace("@", ""))} data-testid="input-venmo-username" />
+                                </div>
+                                <p className="text-xs text-muted-foreground mt-1.5">Diners will get a one-tap Venmo link to pay {firstName(person.name)} back.</p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-                <p className="text-xs text-muted-foreground mt-2">Diners will get a one-tap Venmo link to pay them back.</p>
               </CardContent>
             </Card>
 
             {receiptPeople.length === 0 && (
               <p className="text-sm text-muted-foreground text-center">Go back and add diners first.</p>
+            )}
+
+            {/* Leaving without a payer is a deliberate choice, not something to fall into */}
+            {!payerId && (
+              <div className="text-center">
+                <Button variant="ghost" size="sm" className="text-muted-foreground"
+                  onClick={() => goToStep(8)} data-testid="button-skip-payer">
+                  Skip — no one needs paying back
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -1470,7 +1525,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               ? <Loader2 className="h-4 w-4 animate-spin" />
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
-                : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
+                : step === 7 && !payerId
+                  ? <>Choose who paid</>
+                  : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
         )}
         {step === 8 && (
