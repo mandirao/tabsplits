@@ -126,7 +126,7 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
               ))}
             </div>
             {available.length > suggestions.length && (
-              <Button variant="ghost" size="sm" className="mt-3 -ml-2 text-muted-foreground" onClick={() => setFindOpen(true)} data-testid="button-see-all-diners">
+              <Button variant="ghost" size="sm" className="mt-3 -ml-2 text-link" onClick={() => setFindOpen(true)} data-testid="button-see-all-diners">
                 See all {allPeople.length} saved diners
               </Button>
             )}
@@ -333,7 +333,7 @@ function NewDinerSheet({ open, onClose, prefill, adding, onAddNew, available, on
         )}
 
         {contactsSupported && (
-          <Button type="button" variant="ghost" className="w-full text-muted-foreground" onClick={pickContact} disabled={adding} data-testid="button-open-contacts">
+          <Button type="button" variant="ghost" className="w-full text-link" onClick={pickContact} disabled={adding} data-testid="button-open-contacts">
             <Phone className="h-4 w-4 mr-2" /> Pick from contacts instead
           </Button>
         )}

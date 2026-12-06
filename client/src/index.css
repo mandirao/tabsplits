@@ -28,6 +28,7 @@
   --popover-foreground: 0 0% 7%;
   --popover-border: 41 35% 89%;
   --primary: 38 92% 50%;          /* Amber #F59E0B */
+  --link: 28 80% 31%;             /* Deep amber for text links: amber itself is too faint on cream */
   --primary-foreground: 0 0% 7%;  /* Ink on amber = 8.2:1 contrast */
   --secondary: 41 40% 90%;
   --secondary-foreground: 0 0% 7%;
@@ -123,6 +124,7 @@
   --popover-foreground: 41 60% 92%;
   --popover-border: 30 15% 18%;
   --primary: 38 88% 55%;            /* Amber — slightly brighter for dark */
+  --link: 38 88% 60%;               /* Amber reads well on charcoal */
   --primary-foreground: 0 0% 7%;    /* Ink on amber */
   --muted: 30 15% 17%;
   --muted-foreground: 41 30% 65%;
@@ -222,6 +224,17 @@
  * need to be distinguished from eachother visually.
  */
 @layer utilities {
+  /* Text buttons that do something (Exit to receipt, Edit item, Skip…): tinted and underlined so they don't read as captions. */
+  .text-link {
+    color: hsl(var(--link));
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    text-decoration-color: hsl(var(--link) / 0.45);
+  }
+  .text-link:hover {
+    text-decoration-color: currentColor;
+  }
   /* Horizontal scrollers that hint at overflow some other way (fade, clipped item). */
   .scrollbar-hide {
     -ms-overflow-style: none;

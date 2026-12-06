@@ -158,7 +158,7 @@ export default function AssignPersonSheetBody({
             {splitMode === "equal" ? (
               <button
                 type="button"
-                className="text-xs text-muted-foreground hover:text-foreground transition-colors py-1"
+                className="text-xs text-link py-1"
                 onClick={() => handleSplitModeChange("share")}
                 data-testid="button-split-share"
               >
@@ -167,7 +167,7 @@ export default function AssignPersonSheetBody({
             ) : (
               <button
                 type="button"
-                className="text-xs text-muted-foreground hover:text-foreground transition-colors py-1"
+                className="text-xs text-link py-1"
                 onClick={() => handleSplitModeChange("equal")}
                 data-testid="button-split-equal"
               >

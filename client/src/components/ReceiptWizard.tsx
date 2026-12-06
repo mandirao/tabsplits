@@ -164,6 +164,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [wizardShareToken, setWizardShareToken] = useState<string | null>(null);
   const [wizardQrDataUrl, setWizardQrDataUrl] = useState<string>("");
   const [wizardUrlCopied, setWizardUrlCopied] = useState(false);
+  // Share: adding a missing phone number inline
+  const [phoneFor, setPhoneFor] = useState<string | null>(null);
+  const [phoneInput, setPhoneInput] = useState("");
+  const [savingPhone, setSavingPhone] = useState(false);
 
   // Reset wizard on open
   useEffect(() => {
@@ -185,6 +189,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       setWizardShareToken(null);
       setWizardQrDataUrl("");
       setWizardUrlCopied(false);
+      setPhoneFor(null);
+      setPhoneInput("");
       setDiningFormat(null);
       autoAssignApplied.current = false;
       hasInitializedFromReceipt.current = false;
@@ -643,6 +649,27 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     window.location.href = `sms:${person.phone}?body=${encodeURIComponent(msg)}`;
   };
 
+  // ─── Step 8: Add a missing phone number, then text them ──────────────────
+  const savePhoneAndText = async (person: { id: string; name: string }) => {
+    const phone = phoneInput.trim();
+    if (!phone) return;
+    setSavingPhone(true);
+    try {
+      await apiRequest(`/api/people/${person.id}`, "PATCH", { phone });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/people"] }),
+      ]);
+      setPhoneFor(null);
+      setPhoneInput("");
+      handleWizardSMS({ name: person.name, phone });
+    } catch (err: any) {
+      toast({ title: "Couldn't save the phone number", description: err.message, variant: "destructive" });
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
   // ─── Step 7: Payer suggestion ─────────────────────────────────────────────
   // The logged-in user is matched by name, the same way the Diners step adds them.
   const selfPersonId = user
@@ -860,7 +887,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               </Button>
             )}
             {receiptId && (
-              <Button size="sm" variant="ghost" onClick={() => onClose(receiptId)} className="text-xs text-muted-foreground" data-testid="button-exit-wizard">
+              <Button size="sm" variant="ghost" onClick={() => onClose(receiptId)} className="text-xs text-link" data-testid="button-exit-wizard">
                 Exit to receipt
               </Button>
             )}
@@ -932,7 +959,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     <div className="absolute inset-0 flex items-center"><div className="w-full border-t" /></div>
                     <div className="relative flex justify-center text-xs uppercase"><span className="bg-card px-2 text-muted-foreground">or</span></div>
                   </div>
-                  <Button variant="ghost" className="w-full text-muted-foreground" onClick={createManual} disabled={isScanning} data-testid="button-manual-entry">
+                  <Button variant="ghost" className="w-full text-link" onClick={createManual} disabled={isScanning} data-testid="button-manual-entry">
                     {isScanning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
                     Enter manually
                   </Button>
@@ -1330,7 +1357,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                         );
                       })
                     )}
-                    <Button variant="ghost" size="sm" className="-ml-2 mt-1 mb-1 text-muted-foreground"
+                    <Button variant="ghost" size="sm" className="-ml-2 mt-1 mb-1 text-link"
                       onClick={() => setAddItemFor(currentPerson.id)} data-testid="button-review-add-item">
                       <Plus className="h-4 w-4 mr-1.5" /> Add an item to {firstName(currentPerson.name)}
                     </Button>
@@ -1401,22 +1428,58 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                         {receiptPeople.map(person => {
                           const hasPhone = !!(person as any).phone;
                           const color = peopleWithColors.find(pw => pw.id === person.id)?.color ?? "#888";
-                          return (
-                            <Button key={person.id} variant="outline" className="w-full justify-between"
-                              disabled={!hasPhone}
-                              onClick={() => hasPhone && handleWizardSMS({ name: person.name, phone: (person as any).phone })}
-                              data-testid={`button-wizard-sms-${person.id}`}>
-                              <div className="flex items-center gap-2">
-                                <div className="w-6 h-6 rounded-full text-white text-xs font-semibold flex items-center justify-center"
-                                  style={{ backgroundColor: color }}>
-                                  {getInitials(person.name)}
-                                </div>
-                                <span>{person.name}</span>
+                          const avatar = (
+                            <div className="flex items-center gap-2">
+                              <div className="w-6 h-6 rounded-full text-white text-xs font-semibold flex items-center justify-center"
+                                style={{ backgroundColor: color }}>
+                                {getInitials(person.name)}
                               </div>
-                              {hasPhone
-                                ? <MessageSquare className="h-4 w-4" />
-                                : <span className="text-xs text-muted-foreground">Missing phone number</span>}
-                            </Button>
+                              <span>{person.name}</span>
+                            </div>
+                          );
+                          if (hasPhone) {
+                            return (
+                              <Button key={person.id} variant="outline" className="w-full justify-between"
+                                onClick={() => handleWizardSMS({ name: person.name, phone: (person as any).phone })}
+                                data-testid={`button-wizard-sms-${person.id}`}>
+                                {avatar}
+                                <MessageSquare className="h-4 w-4" />
+                              </Button>
+                            );
+                          }
+                          // No phone yet: tap to add one right here (or they can scan the QR instead)
+                          const adding = phoneFor === person.id;
+                          return (
+                            <div key={person.id}
+                              className={`rounded-md border transition-colors ${adding ? "border-primary bg-primary/5" : "[border-color:var(--button-outline)] shadow-xs"}`}>
+                              <button type="button"
+                                onClick={() => { setPhoneFor(adding ? null : person.id); setPhoneInput(""); }}
+                                className="w-full min-h-9 px-4 py-2 flex items-center justify-between text-sm font-medium rounded-md hover-elevate"
+                                aria-expanded={adding}
+                                data-testid={`button-wizard-add-phone-${person.id}`}>
+                                {avatar}
+                                {adding
+                                  ? <X className="h-4 w-4 text-muted-foreground" />
+                                  : <span className="flex items-center gap-1 text-xs text-link"><Plus className="h-3.5 w-3.5" />Add phone</span>}
+                              </button>
+                              <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${adding ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+                                <div className="overflow-hidden">
+                                  {adding && (
+                                    <form className="px-3 pb-3 pt-1 flex gap-2"
+                                      onSubmit={e => { e.preventDefault(); savePhoneAndText(person); }}>
+                                      <Input type="tel" inputMode="tel" autoComplete="off" autoFocus
+                                        className="bg-background" placeholder={`${firstName(person.name)}'s phone`}
+                                        value={phoneInput} onChange={e => setPhoneInput(e.target.value)}
+                                        data-testid={`input-wizard-phone-${person.id}`} />
+                                      <Button type="submit" disabled={!phoneInput.trim() || savingPhone} className="flex-shrink-0"
+                                        data-testid={`button-wizard-save-phone-${person.id}`}>
+                                        {savingPhone ? <Loader2 className="h-4 w-4 animate-spin" /> : <>Save &amp; text</>}
+                                      </Button>
+                                    </form>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -1496,7 +1559,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             {/* Leaving without a payer is a deliberate choice, not something to fall into */}
             {!payerId && (
               <div className="text-center">
-                <Button variant="ghost" size="sm" className="text-muted-foreground"
+                <Button variant="ghost" size="sm" className="text-link"
                   onClick={() => goToStep(8)} data-testid="button-skip-payer">
                   Skip — no one needs paying back
                 </Button>
@@ -1544,7 +1607,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               <span>Who had a <strong>{items.find(i => i.id === assignSheet?.itemIds[0])?.name ?? assignSheet?.label}</strong>?</span>
               {autoAdvanceMode && (
                 <button type="button" onClick={skipAndNext} disabled={isAssigning}
-                  className="text-sm font-normal text-muted-foreground hover:text-foreground transition-colors ml-2 flex-shrink-0 disabled:opacity-40"
+                  className="text-sm font-normal text-link transition-colors ml-2 flex-shrink-0 disabled:opacity-40"
                   data-testid="button-skip-item">
                   Skip
                 </button>
@@ -1623,7 +1686,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   ))}
                 </SelectContent>
               </Select>
-              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground ml-auto"
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-link ml-auto"
                 onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
                 data-testid={`button-assign-edit-item-${item.id}`}>
                 <Pencil className="h-3 w-3 mr-1" /> Edit item
