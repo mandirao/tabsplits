@@ -314,7 +314,7 @@ function SharedReceiptView({ params }: { params: { token: string } }) {
         {/* All tab: Receipt total + who paid — one unified card */}
         {isAllTab && (
           <Card>
-            <CardContent className="pt-4 space-y-2">
+            <CardContent className="p-4 space-y-2">
               <ReceiptSummaryTotalsRows
                 subtotal={subtotal}
                 fees={fees}

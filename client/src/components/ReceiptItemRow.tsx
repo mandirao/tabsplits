@@ -35,13 +35,13 @@ export default function ReceiptItemRow({
 
   return (
     <div
-      className={`flex items-center transition-colors rounded-sm ${
+      className={`flex items-center -mx-2 px-2 transition-colors rounded-sm ${
         selected ? "bg-primary/10" : ""
       } ${!isAssigned ? "opacity-60" : ""}`}
       data-testid="row-receipt-item"
     >
-      {/* Selection checkbox — always visible, far left */}
-      <div className="pl-4 pr-2 py-3 flex items-center flex-shrink-0">
+      {/* Selection checkbox — always visible, far left; the list supplies the edge padding */}
+      <div className="pr-3 py-3 flex items-center flex-shrink-0">
         <Checkbox
           checked={selected}
           onCheckedChange={() => onBulkSelect?.()}
@@ -51,7 +51,7 @@ export default function ReceiptItemRow({
 
       <div className="flex-1 flex items-center min-w-0">
         {/* Name + price, edit pencil inline next to the title */}
-        <div className="flex-1 px-4 py-3 min-w-0">
+        <div className="flex-1 pr-2 py-3 min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="text-xs text-muted-foreground font-medium flex-shrink-0 tabular-nums">{quantityText}</span>
             <span className="font-medium text-sm truncate" data-testid="text-item-name">{name}</span>
@@ -71,7 +71,7 @@ export default function ReceiptItemRow({
         {/* Assign column — far right */}
         <button
           onClick={onAssign}
-          className="px-3 py-3 flex items-center justify-center self-stretch hover-elevate active-elevate-2 flex-shrink-0"
+          className="pl-2 pr-1 py-3 flex items-center justify-center self-stretch hover-elevate active-elevate-2 flex-shrink-0"
           data-testid={isAssigned ? "button-modify-assignment" : "button-assign"}
         >
           {isAssigned ? (
