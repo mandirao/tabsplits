@@ -1515,7 +1515,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 totals={reviewTotals}
                 payer={payer ? { id: payer.id, name: payer.name, venmo: venmoInput.trim().replace("@", "") || null } : null}
                 selfPersonId={selfPersonId}
-                topSlot={payerRow}
+                payerSlot={payerRow}
               />
             </div>
           );

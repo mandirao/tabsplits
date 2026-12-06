@@ -41,40 +41,31 @@ export function smsHref(numbers: string[], body: string, isIOS: boolean): string
 
 export interface SharePayer { name: string; venmo?: string | null }
 
-/** One message for everyone: each person's share, who to pay back, and the link. */
+/**
+ * One message for everyone: each person's share, then the link. The link is
+ * the point: the tab shows their items and a one-tap Venmo button with the
+ * amount filled in, so nobody hunts for the payer in Venmo.
+ */
 export function groupMessage(opts: {
   restaurantName: string | null | undefined;
   shares: Array<{ name: string; amount: number }>;
   payer: SharePayer | null;
   url: string;
 }): string {
-  const place = opts.restaurantName?.trim() || "dinner";
+  const place = opts.restaurantName?.trim() || "Our tab";
   const lines = opts.shares.map(s => `${s.name} ${money(s.amount)}`);
-  const parts = [`${place}: here's what everyone owes`, ...lines];
-  if (opts.payer) {
-    parts.push("", opts.payer.venmo
-      ? `${first(opts.payer.name)} paid. Venmo: @${opts.payer.venmo.replace(/^@/, "")}`
-      : `${first(opts.payer.name)} paid.`);
-  }
-  parts.push(`Tap your name for your items: ${opts.url}`);
-  return parts.join("\n");
+  const cta = opts.payer?.venmo
+    ? `View the itemized tab and Venmo ${first(opts.payer.name)}: ${opts.url}`
+    : `View the itemized tab: ${opts.url}`;
+  return [`${place}: here's what everyone owes`, ...lines, "", cta].join("\n");
 }
 
-/** One person's message: their amount, a one-tap way to pay, and their own link. */
+/** One person's text: short, with their total and their own link. */
 export function personalMessage(opts: {
-  name: string;
   restaurantName: string | null | undefined;
   amount: number;
-  payer: SharePayer | null;
   url: string;
 }): string {
-  const place = opts.restaurantName?.trim() || "dinner";
-  const parts = [`Hi ${first(opts.name)}! Your share for ${place} is ${money(opts.amount)}.`];
-  if (opts.payer?.venmo) {
-    parts.push(`Pay ${first(opts.payer.name)} on Venmo: ${venmoPayUrl(opts.payer.venmo, opts.amount, place)}`);
-  } else if (opts.payer) {
-    parts.push(`${first(opts.payer.name)} paid, so pay them back when you can.`);
-  }
-  parts.push(`Your items: ${opts.url}`);
-  return parts.join("\n");
+  const place = opts.restaurantName?.trim() || "the restaurant";
+  return `Check out our bill at ${place}! You owe ${money(opts.amount)}. ${opts.url}`;
 }
