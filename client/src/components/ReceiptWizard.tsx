@@ -92,6 +92,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const { uploadFile } = useUpload();
 
   const [step, setStep] = useState(0);
+  // Furthest step reached this session: pills up to it stay "finished" and
+  // clickable after going back, so you can jump straight forward again.
+  const [furthestStep, setFurthestStep] = useState(0);
+  useEffect(() => { setFurthestStep(f => Math.max(f, step)); }, [step]);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [diningFormat, setDiningFormat] = useState<DiningFormat | null>(null);
   const autoAssignApplied = useRef(false);
@@ -161,8 +165,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         // Launched from an existing receipt — skip the scan step
         setReceiptId(initialReceiptId);
         setStep(1);
+        setFurthestStep(1);
       } else {
         setStep(0);
+        setFurthestStep(0);
         setReceiptId(null);
         setPreviewUrl("");
         setRotation(0);
@@ -249,7 +255,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   }, [receipt?.id]);
 
 
-  const wizardFees = useReceiptFees(receiptId, receipt, items);
+  const wizardFees = useReceiptFees(receiptId, receipt, items, { quiet: true });
 
   // ─── Header ───────────────────────────────────────────────────────────────
   const updatePillOverflow = () => {
@@ -401,7 +407,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     try {
       await apiRequest(`/api/receipts/${receiptId}/categorize`, "POST", {});
       await refetchItems();
-      if (!silent) toast({ title: "Items categorized!" });
     } catch (err: any) {
       if (!silent) toast({ title: "Categorization failed", description: err.message, variant: "destructive" });
     } finally {
@@ -544,8 +549,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     }
   };
 
-  const saveAssignEdit = useUpdateReceiptItem(receiptId);
-  const deleteAssignEditItem = useDeleteReceiptItem(receiptId);
+  const saveAssignEdit = useUpdateReceiptItem(receiptId, { quiet: true });
+  const deleteAssignEditItem = useDeleteReceiptItem(receiptId, { quiet: true });
 
   const confirmAssign = async () => {
     if (!assignSheet || assignPeople.length === 0) return;
@@ -558,7 +563,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         )
       );
       await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-      toast({ title: `Assigned ${assignSheet.itemIds.length} item${assignSheet.itemIds.length !== 1 ? "s" : ""}` });
       setAssignSheet(null);
     } catch (err: any) {
       toast({ title: "Assignment failed", description: err.message, variant: "destructive" });
@@ -668,7 +672,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           )
         );
         await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-        toast({ title: `Split ${toAssign.length} shared item${toAssign.length === 1 ? "" : "s"} among everyone` });
       } catch { /* silent — user can still assign manually */ }
       finally { setAutoAssignDone(true); }
     };
@@ -743,10 +746,16 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       }
       if (!billOk) { setBillWarningOpen(true); return; }
     }
+    if (step === 8) { onClose(receiptId ?? undefined, true); return; }
+    goToStep(step + 1);
+  };
+
+  /** Moves to another step, saving the tip/payer when leaving those steps (back, pills and Next alike). */
+  const goToStep = (target: number) => {
+    if (target === step) return;
     if (step === 5) saveTip(); // fire-and-forget — don't block step transition
     if (step === 7) savePayer(); // fire-and-forget — don't block step transition
-    if (step === 8) { onClose(receiptId ?? undefined, true); return; }
-    setStep(s => s + 1);
+    setStep(target);
   };
 
   const nextDisabled = (() => {
@@ -837,10 +846,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             className="relative flex gap-1.5 overflow-x-auto scrollbar-hide"
           >
             {STEP_PILLS.map((pill, i) => (
-              i < step ? (
+              i !== step && i <= furthestStep ? (
                 <button
                   key={pill}
-                  onClick={() => setStep(i)}
+                  onClick={() => goToStep(i)}
                   className="flex-shrink-0 flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium bg-primary/20 text-primary hover:bg-primary/35 transition-colors"
                   data-testid={`wizard-step-pill-${i}`}
                   data-step-pill={i}
@@ -1509,7 +1518,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   const shareUrl = `${window.location.origin}/share/${wizardShareToken}`;
                   await navigator.clipboard.writeText(shareUrl);
                   setWizardUrlCopied(true);
-                  toast({ title: "Link copied!" });
                   setTimeout(() => setWizardUrlCopied(false), 2000);
                 }} data-testid="button-wizard-copy-link">
                   {wizardUrlCopied
@@ -1606,7 +1614,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       {/* ── Bottom Navigation ── */}
       <div className="flex-shrink-0 p-4 border-t bg-card flex gap-3">
         {step > 0 && (
-          <Button variant="outline" onClick={() => setStep(s => s - 1)} data-testid="button-wizard-back">
+          <Button variant="outline" onClick={() => goToStep(step - 1)} data-testid="button-wizard-back">
             <ArrowLeft className="h-4 w-4" />
           </Button>
         )}
@@ -2044,7 +2052,7 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
   const [addQty, setAddQty] = useState("1");
   const [addPrice, setAddPrice] = useState("");
   const [feeDialogOpen, setFeeDialogOpen] = useState(false);
-  const feeActions = useReceiptFees(receiptId, receipt, items);
+  const feeActions = useReceiptFees(receiptId, receipt, items, { quiet: true });
   const { fees, feeLabel, convertItemToFee } = feeActions;
 
   const invalidate = () => {
