@@ -192,3 +192,119 @@ export function describeSubtotalMismatch(items: Pick<SplittableItem, "price">[],
   return `Items add up to $${r.itemsTotal.toFixed(2)}, which is ${direction} the receipt subtotal of $${r.subtotal.toFixed(2)}, ` +
     `so individual amounts won't add up to the bill total. You can still share, or fix the items or subtotal first.`;
 }
+
+export interface BillCheckInput {
+  subtotal: number;
+  tax: number;
+  /** The tip the organizer chose. */
+  tip: number;
+  /** Gratuity the restaurant already charged, as read from the receipt (0 / undefined if none). */
+  receiptTip?: number;
+  /** Grand total printed on the receipt, if known. */
+  printedTotal?: number;
+}
+
+export type BillProblem =
+  | { kind: "unassigned"; amount: number; itemNames: string[] }
+  | { kind: "tip-below-receipt"; chosenTip: number; receiptTip: number }
+  /** The receipt's own numbers don't add up to its printed total: subtotal or tax was likely misread. */
+  | { kind: "printed-total-gap"; receiptMath: number; printedTotal: number };
+
+export interface BillCheck {
+  /** What diners will actually be asked to pay, summed. */
+  chargedTotal: number;
+  /** What the organizer is out of pocket: subtotal + tax + chosen tip, and never less than the printed total. */
+  billTotal: number;
+  /** billTotal - chargedTotal (positive = the organizer is left covering it). */
+  shortfall: number;
+  problems: BillProblem[];
+}
+
+/** Gaps under a dollar are rounding or cash-tip noise, not a missed item. */
+const BILL_TOLERANCE_CENTS = 100;
+
+/**
+ * Compares what diners are being charged with what the bill actually comes
+ * to, and names the reasons they differ. This is the check that catches a
+ * missed item or a tip typo before the organizer shares the tab.
+ */
+export function checkBill(
+  items: (SplittableItem & { name?: string })[],
+  input: BillCheckInput
+): BillCheck {
+  const totals = getPersonTotals(items, input);
+  const chargedCents = [...totals.values()].reduce((s, t) => s + toCents(t.total), 0);
+  const computedBillCents = toCents(input.subtotal) + toCents(input.tax) + toCents(input.tip);
+  const printedCents = input.printedTotal && input.printedTotal > 0 ? toCents(input.printedTotal) : null;
+  // The card was charged at least the printed total; a lower tip on the tab doesn't change that.
+  const billCents = Math.max(computedBillCents, printedCents ?? 0);
+
+  const problems: BillProblem[] = [];
+
+  const unassigned = items.filter(i => (i.assignedTo ?? []).length === 0 && getItemLineTotal(i) > 0);
+  if (unassigned.length > 0) {
+    problems.push({
+      kind: "unassigned",
+      amount: unassigned.reduce((s, i) => s + toCents(getItemLineTotal(i)), 0) / 100,
+      itemNames: unassigned.map(i => i.name ?? "Unnamed item"),
+    });
+  }
+
+  const receiptTipCents = toCents(input.receiptTip ?? 0);
+  if (receiptTipCents > 0 && toCents(input.tip) < receiptTipCents - 1) {
+    problems.push({ kind: "tip-below-receipt", chosenTip: input.tip, receiptTip: receiptTipCents / 100 });
+  }
+
+  // The printed total only includes a tip when the restaurant added one, so
+  // check it against the receipt's own math, not against the tip chosen here.
+  const receiptMathCents = toCents(input.subtotal) + toCents(input.tax) + receiptTipCents;
+  if (printedCents !== null && Math.abs(receiptMathCents - printedCents) >= BILL_TOLERANCE_CENTS) {
+    problems.push({ kind: "printed-total-gap", receiptMath: receiptMathCents / 100, printedTotal: printedCents / 100 });
+  }
+
+  const shortfallCents = billCents - chargedCents;
+  return {
+    chargedTotal: chargedCents / 100,
+    billTotal: billCents / 100,
+    shortfall: shortfallCents / 100,
+    problems,
+  };
+}
+
+/** True when what's charged is within a dollar of the bill and nothing is flagged. */
+export function billLooksRight(check: BillCheck): boolean {
+  return check.problems.length === 0 && Math.abs(Math.round(check.shortfall * 100)) < BILL_TOLERANCE_CENTS;
+}
+
+/**
+ * People whose total is far below everyone else's: the usual sign of a
+ * missed item (e.g. someone charged $0.43 for an evening of cocktails).
+ * Needs at least 3 people with totals to have a meaningful "everyone else".
+ */
+export function findLowTotals(
+  totals: Map<string, PersonTotals>,
+  personIds: string[],
+  ratio = 0.3
+): Set<string> {
+  const values = personIds.map(id => totals.get(id)?.total ?? 0);
+  const flagged = new Set<string>();
+  if (values.filter(v => v > 0).length < 3) return flagged;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  personIds.forEach((id, i) => {
+    if (values[i] < median * ratio) flagged.add(id);
+  });
+  return flagged;
+}
+
+/**
+ * The bill's tip rate as a whole percent (tip ÷ subtotal), or null when there's
+ * no subtotal to measure against. Shown next to "Tip" on every summary so
+ * guests can check the rate, not just the dollars: a 2% tip that should have
+ * been 22% is obvious as a percentage and easy to miss as "$3.98".
+ */
+export function getTipPercent(tip: number, subtotal: number): number | null {
+  if (!(subtotal > 0)) return null;
+  return Math.round((tip / subtotal) * 100);
+}
