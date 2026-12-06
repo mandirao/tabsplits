@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { Receipt, ReceiptItem, Person, Payment } from "@shared/schema";
@@ -12,8 +13,9 @@ import ReceiptSummaryItemRow from "@/components/ReceiptSummaryItemRow";
 import ReceiptSummaryTabRow from "@/components/ReceiptSummaryTabRow";
 import ReceiptSummaryTotalsRows from "@/components/ReceiptSummaryTotalsRows";
 import ReceiptPhotoDialog from "@/components/ReceiptPhotoDialog";
-import { Eye, Loader2, Pencil } from "lucide-react";
+import { CheckCircle2, Circle, Eye, Loader2, Pencil } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
+import { venmoProfileUrl } from "@shared/shareLinks";
 import { useToast } from "@/hooks/use-toast";
 import logoUrl from "@assets/icon-1024_1775014486817.png";
 import VenmoPayButton from "@/components/VenmoPayButton";
@@ -23,7 +25,10 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
   const [, setLocation] = useLocation();
   const [selectedTab, setSelectedTab] = useState<string>("all");
   const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
   const [openingPreview, setOpeningPreview] = useState(false);
+  const [savingPaidBack, setSavingPaidBack] = useState<Set<string>>(new Set());
 
   const { data: receipt, isLoading: receiptLoading } = useQuery<Receipt>({
     queryKey: ["/api/receipts", receiptId],
@@ -33,7 +38,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
     queryKey: ["/api/receipts", receiptId, "items"],
   });
 
-  const { data: people = [] } = useQuery<Person[]>({
+  const { data: people = [] } = useQuery<Array<Person & { paidBackAt?: string | null }>>({
     queryKey: ["/api/receipts", receiptId, "people"],
   });
 
@@ -84,6 +89,20 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
     }
   };
 
+  // Settling up: tick off who has paid the payer back.
+  const setPaidBack = async (personId: string, paidBack: boolean) => {
+    if (savingPaidBack.has(personId)) return;
+    setSavingPaidBack(s => new Set(s).add(personId));
+    try {
+      await apiRequest(`/api/receipts/${receiptId}/people/${personId}/paid-back`, "PUT", { paidBack });
+      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
+    } catch (err: any) {
+      toast({ title: "Couldn't update", description: err?.message, variant: "destructive" });
+    } finally {
+      setSavingPaidBack(s => { const n = new Set(s); n.delete(personId); return n; });
+    }
+  };
+
   const payer = receipt.paidById ? people.find(p => p.id === receipt.paidById) : null;
   const payerVenmo = payer?.venmoUsername || null;
 
@@ -97,6 +116,13 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
 
   const peopleInTabs = peopleWithColors.filter(p => personTotals.has(p.id));
   const displayNames = getDisplayNames(peopleInTabs);
+
+  // Who owes the payer, and who has settled up.
+  const payerIsYou = !!payer && !!user && payer.name.trim().toLowerCase() === user.name.trim().toLowerCase();
+  const payerWho = payerIsYou ? "you" : payer ? firstNameOnly(payer.name) : "";
+  const owing = payer ? peopleInTabs.filter(p => p.id !== payer.id && (personTotals.get(p.id)?.total ?? 0) > 0) : [];
+  const isPaidBack = (id: string) => !!people.find(p => p.id === id)?.paidBackAt;
+  const paidBackCount = owing.filter(p => isPaidBack(p.id)).length;
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -126,6 +152,38 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
       />
 
       <main className="p-4 pb-24 space-y-3">
+
+        {/* All tab: settling up comes first, since it's why you come back to a tab */}
+        {isAllTab && owing.length > 0 && (
+          <Card data-testid="card-paid-back">
+            <CardContent className="p-4 space-y-1">
+              <div className="flex items-baseline justify-between gap-2 mb-1">
+                <h2 className="font-semibold text-base">Who's paid {payerWho} back</h2>
+                <span className="text-xs text-muted-foreground tabular-nums" data-testid="text-paid-back-count">
+                  {paidBackCount === owing.length ? "All settled" : `${paidBackCount} of ${owing.length}`}
+                </span>
+              </div>
+              {owing.map(p => {
+                const done = isPaidBack(p.id);
+                return (
+                  <button key={p.id} type="button" onClick={() => setPaidBack(p.id, !done)} disabled={savingPaidBack.has(p.id)}
+                    className="w-full flex items-center gap-3 py-2 -mx-2 px-2 rounded-md text-left hover-elevate active-elevate-2 disabled:opacity-60"
+                    aria-pressed={done} data-testid={`button-paid-back-${p.id}`}>
+                    {done
+                      ? <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />
+                      : <Circle className="h-5 w-5 text-muted-foreground flex-shrink-0" />}
+                    <span className={`flex-1 min-w-0 truncate text-sm font-medium ${done ? "text-muted-foreground" : ""}`}>
+                      {displayNames.get(p.id) ?? p.name}
+                    </span>
+                    <span className={`text-sm tabular-nums ${done ? "text-muted-foreground" : ""}`}>
+                      {done ? "Paid" : `$${(personTotals.get(p.id)?.total ?? 0).toFixed(2)}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Items card — totals appended at bottom for person tabs */}
         <Card>
@@ -168,13 +226,24 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
                   totalTestId={`text-person-total-${selectedTab}`}
                 />
 
-                {payerVenmo && selectedTab !== receipt.paidById && (
-                  <VenmoPayButton
-                    venmoUsername={payerVenmo}
-                    amount={myTotals.total}
-                    restaurantName={receipt.restaurantName ?? ""}
-                    testId={`button-pay-venmo-${selectedTab}`}
-                  />
+                {/* Admin: settle this person up (diners see a Venmo button here instead) */}
+                {owing.some(p => p.id === selectedTab) && (
+                  isPaidBack(selectedTab) ? (
+                    <div className="flex items-center justify-between gap-2 pt-1" data-testid={`status-paid-back-${selectedTab}`}>
+                      <span className="flex items-center gap-1.5 text-sm font-medium">
+                        <CheckCircle2 className="h-4 w-4 text-primary" /> Paid {payerWho} back
+                      </span>
+                      <Button variant="ghost" size="sm" className="text-link" disabled={savingPaidBack.has(selectedTab)}
+                        onClick={() => setPaidBack(selectedTab, false)} data-testid={`button-undo-paid-back-${selectedTab}`}>
+                        Undo
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button variant="outline" className="w-full mt-1" disabled={savingPaidBack.has(selectedTab)}
+                      onClick={() => setPaidBack(selectedTab, true)} data-testid={`button-mark-paid-back-${selectedTab}`}>
+                      <CheckCircle2 className="h-4 w-4 mr-2" /> Mark as paid back
+                    </Button>
+                  )
                 )}
               </div>
             )}
@@ -223,7 +292,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
                       <button
                         className="text-sm text-muted-foreground hover:text-primary transition-colors"
                         onClick={() => {
-                          window.location.href = `venmo://users?username=${encodeURIComponent(fullPerson.venmoUsername || "")}`;
+                          window.location.href = venmoProfileUrl(fullPerson.venmoUsername || "");
                         }}
                         data-testid={`button-venmo-${payment.id}`}
                       >

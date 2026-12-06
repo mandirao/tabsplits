@@ -51,7 +51,8 @@ import ReceiptWizard from "@/components/ReceiptWizard";
 import { CAT_LABELS, CAT_LABELS_SHORT, CATEGORY_ORDER, getInitials, PERSON_COLORS } from "@/lib/categories";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
 import { useToast } from "@/hooks/use-toast";
-import QRCodeLib from "qrcode";
+import ShareTabPanel from "@/components/ShareTabPanel";
+import { useAuth } from "@/hooks/useAuth";
 
 interface PersonWithColor extends Person {
   color: string;
@@ -387,8 +388,6 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [totalsSheetOpen, setTotalsSheetOpen] = useState(false);
   // Subtotal, fees, tax and tip live in a sheet opened from the Total row.
   const [breakdownOpen, setBreakdownOpen] = useState(false);
-  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>("");
-  const [urlCopied, setUrlCopied] = useState(false);
   const [activeShareToken, setActiveShareToken] = useState<string | null>(null);
   const [tipPercentage, setTipPercentage] = useState(20);
   const [selectedTab, setSelectedTab] = useState<string>("all");
@@ -418,7 +417,10 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [bulkAssignSheetOpen, setBulkAssignSheetOpen] = useState(false);
   const [bulkSelectedPeople, setBulkSelectedPeople] = useState<string[]>([]);
   const [bulkAssignedQuantities, setBulkAssignedQuantities] = useState<Record<string, number>>({});
+  const { user: authUser } = useAuth();
   const [wizardOpen, setWizardOpen] = useState(false);
+  // This page scrolls inside <main>, not the window, so resets happen here.
+  const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     // Check if a scanned image exists for this receipt
@@ -702,32 +704,13 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
     mutationFn: async () => {
       return await apiRequest(`/api/receipts/${receiptId}/generate-share-token`, "POST", {});
     },
-    onSuccess: async (data: { shareToken: string }) => {
+    onSuccess: (data: { shareToken: string }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId] });
       setActiveShareToken(data.shareToken);
-      const shareUrl = `${window.location.origin}/share/${data.shareToken}`;
-      try {
-        const qrDataUrl = await QRCodeLib.toDataURL(shareUrl);
-        setQrCodeDataUrl(qrDataUrl);
-        toast({ 
-          title: "Share link ready",
-          description: "QR code generated successfully"
-        });
-      } catch (qrError) {
-        toast({ 
-          title: "QR code generation failed", 
-          description: "Share link is available but QR code could not be generated",
-          variant: "destructive" 
-        });
-      }
     },
     onError: (error: any) => {
-      toast({ 
-        title: "Failed to generate share link", 
-        description: error.message,
-        variant: "destructive" 
-      });
-    }
+      toast({ title: "Failed to generate share link", description: error.message, variant: "destructive" });
+    },
   });
 
 
@@ -870,15 +853,9 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
     }
   };
 
-  const handleShareClick = async () => {
+  const handleShareClick = () => {
     setShareBottomSheetOpen(true);
-    if (!activeShareToken) {
-      await generateShareTokenMutation.mutateAsync();
-    } else {
-      const shareUrl = `${window.location.origin}/share/${activeShareToken}`;
-      const qrDataUrl = await QRCodeLib.toDataURL(shareUrl);
-      setQrCodeDataUrl(qrDataUrl);
-    }
+    if (!activeShareToken && !generateShareTokenMutation.isPending) generateShareTokenMutation.mutate();
   };
 
   const handleManagePeopleClick = () => {
@@ -906,36 +883,6 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
     if (personToDelete) {
       deletePersonMutation.mutate(personToDelete);
     }
-  };
-
-  const handleSendSMS = (personId: string) => {
-    const person = getPersonById(personId);
-    if (!person || !person.phone) {
-      toast({
-        title: "Cannot send SMS",
-        description: "This person doesn't have a phone number",
-        variant: "destructive"
-      });
-      return;
-    }
-    
-    if (!activeShareToken) {
-      toast({
-        title: "Share link not ready",
-        description: "Please wait for the share link to be generated",
-        variant: "destructive"
-      });
-      return;
-    }
-    
-    const shareUrl = `${window.location.origin}/share/${activeShareToken}`;
-    const message = `Check out our bill at ${receipt?.restaurantName || 'the restaurant'}! ${shareUrl}`;
-    window.location.href = `sms:${person.phone}?body=${encodeURIComponent(message)}`;
-    
-    toast({
-      title: "Opening SMS app",
-      description: `Sending share link to ${person.name}`
-    });
   };
 
   const handlePaymentsClick = () => {
@@ -991,6 +938,10 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   };
 
   const getPersonById = (id: string) => peopleWithColors.find(p => p.id === id);
+  // The signed-in organizer, matched by name as the wizard does: never texted their own share.
+  const selfPersonId = authUser
+    ? peopleWithColors.find(p => p.name.trim().toLowerCase() === authUser.name.trim().toLowerCase())?.id ?? null
+    : null;
   const getInitialsForPerson = (personId: string) => {
     const person = getPersonById(personId);
     if (!person) return "";
@@ -1274,7 +1225,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         </div>
       </div>
 
-      <main className="flex-1 overflow-y-auto p-4 pb-80">
+      <main ref={mainRef} className="flex-1 overflow-y-auto p-4 pb-80">
         <Card className="mb-4">
           <CardHeader className="px-4 pb-3">
             <div className="flex items-center gap-3">
@@ -1799,7 +1750,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         onClose={() => {
           setShareBottomSheetOpen(false);
         }}
-        title="Share Receipt"
+        title="Share with diners"
       >
         <div className="space-y-4">
           {mismatchNote && (
@@ -1817,76 +1768,18 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
               </span>
             </div>
           )}
-          {generateShareTokenMutation.isPending ? (
-            <div className="text-center py-8">
-              <p className="text-sm text-muted-foreground">Generating share link...</p>
-            </div>
-          ) : (
-            <>
-              {/* QR Code */}
-              {qrCodeDataUrl && (
-                <div className="flex justify-center">
-                  <div className="p-4 bg-white rounded-xl">
-                    <img src={qrCodeDataUrl} alt="QR Code" className="w-48 h-48" data-testid="img-qr-code" />
-                  </div>
-                </div>
-              )}
-
-              {/* Copy link */}
-              <Button
-                variant="outline"
-                className="w-full"
-                onClick={async () => {
-                  const shareUrl = `${window.location.origin}/share/${activeShareToken}`;
-                  await navigator.clipboard.writeText(shareUrl);
-                  setUrlCopied(true);
-                  toast({ title: "Link copied!" });
-                  setTimeout(() => setUrlCopied(false), 2000);
-                }}
-                data-testid="button-copy-url"
-              >
-                {urlCopied ? (
-                  <Check className="h-4 w-4 mr-2 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4 mr-2" />
-                )}
-                {urlCopied ? "Copied!" : "Copy Link"}
-              </Button>
-
-              {/* Send via text — all diners; disabled if no phone */}
-              {peopleWithColors.length > 0 && (
-                <>
-                  <div className="border-t" />
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Send via Text</p>
-                    {peopleWithColors.map((person) => (
-                      <Button
-                        key={person.id}
-                        variant="outline"
-                        className="w-full justify-between"
-                        disabled={!person.phone}
-                        onClick={() => person.phone && handleSendSMS(person.id)}
-                        data-testid={`button-send-sms-${person.id}`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <div
-                            className="w-6 h-6 rounded-full text-white text-xs font-semibold flex items-center justify-center"
-                            style={{ backgroundColor: person.color }}
-                          >
-                            {getInitials(person.name)}
-                          </div>
-                          <span>{person.name}</span>
-                        </div>
-                        {person.phone
-                          ? <MessageSquare className="h-4 w-4" />
-                          : <span className="text-xs text-muted-foreground">Missing phone number</span>}
-                      </Button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </>
-          )}
+          <ShareTabPanel
+            receiptId={receiptId}
+            shareToken={activeShareToken}
+            generating={generateShareTokenMutation.isPending}
+            error={generateShareTokenMutation.error?.message}
+            onRetry={() => generateShareTokenMutation.mutate()}
+            restaurantName={receipt.restaurantName}
+            people={peopleWithColors}
+            totals={personTotals}
+            payer={payer ? { id: payer.id, name: payer.name, venmo: payer.venmoUsername } : null}
+            selfPersonId={selfPersonId}
+          />
         </div>
       </BottomSheet>
 
@@ -2267,6 +2160,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         open={wizardOpen}
         onClose={(completedReceiptId, completed) => {
           setWizardOpen(false);
+          // "Exit to receipt" lands on this same page: start it from the top too.
+          mainRef.current?.scrollTo(0, 0);
           if (completedReceiptId) {
             setLocation(completed
               ? `/receipt/${completedReceiptId}/summary`

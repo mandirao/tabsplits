@@ -68,6 +68,8 @@ export const receiptPeople = pgTable("receipt_people", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   receiptId: varchar("receipt_id").notNull().references(() => receipts.id),
   personId: varchar("person_id").notNull().references(() => people.id),
+  // When this diner paid the payer back; null until the organizer marks it.
+  paidBackAt: timestamp("paid_back_at"),
 });
 
 export const payments = pgTable("payments", {

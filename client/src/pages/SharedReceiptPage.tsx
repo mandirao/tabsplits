@@ -7,6 +7,7 @@ import type { ReceiptItem } from "@shared/schema";
 import { getPersonTotals, getTipPercent } from "@shared/splitMath";
 import { ChevronRight, ArrowRight, AlertTriangle, ArrowLeft, Eye } from "lucide-react";
 import { useLocation } from "wouter";
+import { venmoProfileUrl } from "@shared/shareLinks";
 import logoUrl from "@assets/icon-1024_1775014486817.png";
 import { getDisplayNames } from "@/lib/personDisplay";
 import { firstNameOnly, getPeopleWithColors } from "@/lib/receiptSummary";
@@ -92,6 +93,17 @@ function SharedReceiptView({ params }: { params: { token: string } }) {
 
   const { peopleWithColors, getPersonById, getColorForPerson } = getPeopleWithColors(allPeople);
   const displayNames = getDisplayNames(peopleWithColors);
+
+  // A personal link (?p=<personId>, from "text each person") opens straight to
+  // that person's total. Unknown ids fall back to the name picker.
+  const linkedPersonId = new URLSearchParams(window.location.search).get("p");
+  const [linkApplied, setLinkApplied] = useState(false);
+  if (!linkApplied && linkedPersonId && allPeople.some(p => p.id === linkedPersonId)) {
+    setLinkApplied(true);
+    setVerifiedPersonId(linkedPersonId);
+    setSelectedTab(linkedPersonId);
+    setIsVerified(true);
+  }
 
   // ── Name picker ──────────────────────────────────────────────────────────────
   if (!isVerified) {
@@ -343,7 +355,7 @@ function SharedReceiptView({ params }: { params: { token: string } }) {
                     <button
                       className="text-sm text-muted-foreground hover:text-primary transition-colors"
                       onClick={() => {
-                        window.location.href = `venmo://users?username=${encodeURIComponent(receipt.paidByVenmo || "")}`;
+                        window.location.href = venmoProfileUrl(receipt.paidByVenmo || "");
                       }}
                       data-testid="button-venmo-payer"
                     >

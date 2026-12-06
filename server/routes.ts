@@ -659,6 +659,20 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     }
   });
 
+  // Settling up: the organizer ticks off who has paid the payer back.
+  app.put("/api/receipts/:id/people/:personId/paid-back", requireAuth, async (req, res) => {
+    try {
+      const owned = await getOwnedReceipt(req.params.id, req.session.userId!, res);
+      if (!owned) return;
+      const { paidBack } = z.object({ paidBack: z.boolean() }).strict().parse(req.body);
+      const found = await storage.setPaidBack(req.params.id, req.params.personId, paidBack);
+      if (!found) return res.status(404).json({ message: "That person isn't on this tab" });
+      res.json({ paidBack });
+    } catch (error: any) {
+      res.status(400).json({ message: fromError(error).toString() });
+    }
+  });
+
   app.delete("/api/receipts/:id/people/:personId", requireAuth, async (req, res) => {
     try {
       const owned = await getOwnedReceipt(req.params.id, req.session.userId!, res);

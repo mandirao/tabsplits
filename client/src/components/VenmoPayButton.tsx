@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { venmoPayUrl } from "@shared/shareLinks";
 
 export default function VenmoPayButton({
   venmoUsername,
@@ -15,10 +16,8 @@ export default function VenmoPayButton({
     <Button
       className="w-full mt-1"
       onClick={() => {
-        const username = encodeURIComponent(venmoUsername);
-        const amountStr = amount.toFixed(2);
-        const note = encodeURIComponent(`Tab Splits - ${restaurantName || 'Receipt'}`);
-        window.location.href = `venmo://paycharge?txn=pay&recipients=${username}&amount=${amountStr}&note=${note}`;
+        // Web link: opens the Venmo app when installed, venmo.com otherwise.
+        window.location.href = venmoPayUrl(venmoUsername, amount, `Tab Splits - ${restaurantName || "Receipt"}`);
       }}
       data-testid={testId}
     >

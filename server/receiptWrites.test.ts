@@ -30,7 +30,8 @@ const DDL = `
     name text NOT NULL, phone text, email text, venmo_username text, is_regular integer NOT NULL DEFAULT 0,
     archived_at timestamp);
   CREATE TABLE receipt_people (id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
-    receipt_id varchar NOT NULL REFERENCES receipts(id), person_id varchar NOT NULL REFERENCES people(id));
+    receipt_id varchar NOT NULL REFERENCES receipts(id), person_id varchar NOT NULL REFERENCES people(id),
+    paid_back_at timestamp);
   CREATE TABLE payments (id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
     receipt_id varchar NOT NULL REFERENCES receipts(id), person_id varchar NOT NULL REFERENCES people(id),
     amount numeric(10,2) NOT NULL, created_at timestamp NOT NULL DEFAULT now());
