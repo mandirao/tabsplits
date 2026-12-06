@@ -1450,7 +1450,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
                       <span className="text-[9px] text-muted-foreground leading-none">Guide</span>
                     </button>
                     <Button
-                      className="flex-1"
+                      className="flex-1 h-12"
                       onClick={handleShareClick}
                       data-testid="button-cta-share"
                     >
@@ -1461,7 +1461,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
                 ) : (
                   <>
                     <Button
-                      className="flex-1"
+                      className="flex-1 h-12"
                       onClick={() => setWizardOpen(true)}
                       data-testid="button-cta-wizard"
                     >
