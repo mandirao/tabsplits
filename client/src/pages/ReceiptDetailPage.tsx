@@ -15,9 +15,10 @@ import { useReceiptFees } from "@/hooks/useReceiptFees";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import TipCalculator from "@/components/TipCalculator";
 import { loadScanFacts } from "@/lib/scanFacts";
+import { firstNameOnly } from "@/lib/receiptSummary";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
-import { ArrowLeft, Users, Share2, QrCode, MessageSquare, Pencil, Trash2, Plus, AlertTriangle, X, Image as ImageIcon, Copy, Check, PieChart, RefreshCw, Sparkles, Wand2, ChevronDown } from "lucide-react";
+import { ArrowLeft, Users, Share2, QrCode, MessageSquare, Pencil, Trash2, Plus, AlertTriangle, X, Image as ImageIcon, Copy, Check, PieChart, RefreshCw, Sparkles, Wand2, ChevronDown, ChevronUp } from "lucide-react";
 import logoUrl from "@assets/icon-1024_1775014486817.png";
 import {
   AlertDialog,
@@ -384,6 +385,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [itemToDelete, setItemToDelete] = useState<string | null>(null);
   const [shareBottomSheetOpen, setShareBottomSheetOpen] = useState(false);
   const [totalsSheetOpen, setTotalsSheetOpen] = useState(false);
+  // Subtotal, fees, tax and tip live in a sheet opened from the Total row.
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>("");
   const [urlCopied, setUrlCopied] = useState(false);
   const [activeShareToken, setActiveShareToken] = useState<string | null>(null);
@@ -1159,16 +1162,6 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
           </button>
           <div className="flex gap-0.5 flex-shrink-0 items-center">
             <ThemeToggle />
-            {scannedImageUrl && (
-              <button
-                onClick={() => setShowScannedImage(true)}
-                className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-md hover-elevate active-elevate-2"
-                data-testid="button-view-receipt-image"
-              >
-                <ImageIcon className="h-4 w-4" />
-                <span className="text-[9px] text-muted-foreground leading-none">Receipt</span>
-              </button>
-            )}
             <button
               onClick={() => setLocation(`/receipt/${receiptId}/view`)}
               className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-md hover-elevate active-elevate-2"
@@ -1283,10 +1276,10 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
 
       <main className="flex-1 overflow-y-auto p-4 pb-80">
         <Card className="mb-4">
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-2">
+          <CardHeader className="px-4 pb-3">
+            <div className="flex items-center gap-3">
               {/* Select-all checkbox — aligned with the per-item checkboxes below */}
-              <div className="pl-4 flex items-center flex-shrink-0">
+              <div className="flex items-center flex-shrink-0">
                 <Checkbox
                   checked={allVisibleSelected ? true : someVisibleSelected ? "indeterminate" : false}
                   onCheckedChange={toggleSelectAllVisible}
@@ -1299,16 +1292,18 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
-                        className="flex items-center gap-1 font-semibold text-base rounded-md hover:text-foreground/80 focus:outline-none"
+                        className="flex items-center gap-1 min-w-0 font-semibold text-base rounded-md hover:text-foreground/80 focus:outline-none"
                         data-testid="dropdown-item-view-filter"
                       >
-                        {selectedTab === "all"
-                          ? "All Items"
-                          : selectedTab === "unassigned"
-                          ? "Unassigned Items"
-                          : CATEGORY_TABS.includes(selectedTab as any)
-                          ? CAT_LABELS[selectedTab]
-                          : `${getPersonById(selectedTab)?.name}'s Items`}
+                        <span className="truncate">
+                          {selectedTab === "all"
+                            ? "All Items"
+                            : selectedTab === "unassigned"
+                            ? "Unassigned Items"
+                            : CATEGORY_TABS.includes(selectedTab as any)
+                            ? CAT_LABELS[selectedTab]
+                            : `${getPersonById(selectedTab)?.name}'s Items`}
+                        </span>
                         <ChevronDown className="h-3.5 w-3.5 opacity-60 flex-shrink-0" />
                       </button>
                     </DropdownMenuTrigger>
@@ -1356,9 +1351,17 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
                   )}
                 </span>
               </div>
+              {/* Receipt photo: a link beside the heading, as on the summary views */}
+              {scannedImageUrl && (
+                <Button size="sm" variant="ghost" className="h-7 -mr-2 px-2 gap-1.5 text-xs text-link flex-shrink-0"
+                  onClick={() => setShowScannedImage(true)} data-testid="button-view-receipt-image">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Receipt photo</span>
+                </Button>
+              )}
             </div>
           </CardHeader>
-          <CardContent className={showCategoryGroups ? "p-0" : "divide-y"}>
+          <CardContent className={showCategoryGroups ? "p-0" : "px-4 divide-y"}>
             {showCategoryGroups ? (
               <>
               {(["appetizer", "meal", "dessert", "other", "drink"] as const).map(cat => {
@@ -1367,10 +1370,10 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
                 const catLabel = CAT_LABELS[cat];
                 return (
                   <div key={cat}>
-                    <div className="px-6 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-widest bg-muted/50 border-y first:border-t-0">
+                    <div className="px-4 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-widest bg-muted/50 border-y first:border-t-0">
                       {catLabel}
                     </div>
-                    <div className="divide-y px-6">
+                    <div className="divide-y px-4">
                       {catItems.map(renderItemRow)}
                     </div>
                   </div>
@@ -1385,7 +1388,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
             ) : (
               <>
                 {filteredItems.map(renderItemRow)}
-                <div className="p-4">
+                <div className="py-4">
                   <Button variant="outline" className="w-full" onClick={() => setAddItemBottomSheetOpen(true)} data-testid="button-add-item">
                     <Plus className="h-4 w-4 mr-2" /> Add missing item
                   </Button>
@@ -1422,46 +1425,18 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
               </Button>
             </div>
           )}
-          {/* Compact subtotals line */}
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground flex-wrap">
-            <span data-testid="text-receipt-subtotal">Subtotal ${displayTotals.subtotal.toFixed(2)}</span>
-            <span>·</span>
-            {fees > 0 && (
-              <>
-                {selectedTab === "all" ? (
-                  <button
-                    className="flex items-center gap-1 hover-elevate active-elevate-2 rounded"
-                    onClick={() => setFeeDialogOpen(true)}
-                    data-testid="button-edit-fee"
-                  >
-                    <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
-                    <Pencil className="h-2.5 w-2.5" />
-                  </button>
-                ) : (
-                  <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
-                )}
-                <span>·</span>
-              </>
-            )}
-            <span data-testid="text-receipt-tax">Tax ${displayTotals.tax.toFixed(2)}</span>
-            <span>·</span>
-            {selectedTab === "all" ? (
-              <button
-                className="flex items-center gap-1 hover-elevate active-elevate-2 rounded"
-                onClick={openTipEditor}
-                data-testid="button-edit-tip"
-              >
-                <span data-testid="text-receipt-tip">Tip ({tipPercentage.toFixed(0)}%) ${displayTotals.tip.toFixed(2)}</span>
-                <Pencil className="h-2.5 w-2.5" />
-              </button>
-            ) : (
-              <span data-testid="text-receipt-tip">Tip ({tipPercentage.toFixed(0)}%) ${displayTotals.tip.toFixed(2)}</span>
-            )}
-          </div>
           {/* Total row */}
-          <div className="flex justify-between items-center font-bold border-t pt-1.5">
+          <div className="flex justify-between items-center font-bold">
             <div className="flex items-center gap-1.5">
-              <span>Total</span>
+              <button
+                onClick={() => setBreakdownOpen(true)}
+                className="flex items-center gap-1 rounded hover-elevate active-elevate-2 px-1 -mx-1"
+                aria-label="Show subtotal, tax and tip"
+                data-testid="button-open-breakdown"
+              >
+                <span>Total</span>
+                <ChevronUp className="h-4 w-4 text-muted-foreground" />
+              </button>
               {selectedTab === "all" && (
                 <button
                   onClick={handlePaymentsClick}
@@ -1483,7 +1458,10 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
               )}
             </div>
             <div className="flex items-center gap-1.5">
-              <span data-testid="text-receipt-total">${displayTotals.total.toFixed(2)}</span>
+              <button onClick={() => setBreakdownOpen(true)} className="rounded hover-elevate active-elevate-2 px-1 -mx-1 tabular-nums"
+                data-testid="text-receipt-total">
+                ${displayTotals.total.toFixed(2)}
+              </button>
               {totalsMatch && selectedTab === "all" && (
                 <span title="Items total matches receipt subtotal">
                   <Check className="h-4 w-4 text-green-600 flex-shrink-0" />
@@ -1720,6 +1698,59 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         </AlertDialogContent>
       </AlertDialog>
 
+
+      {/* Bill breakdown: stacked like the summaries; fee and tip edit from here on the full bill */}
+      <BottomSheet
+        open={breakdownOpen}
+        onClose={() => setBreakdownOpen(false)}
+        title={isPersonTab ? `${firstNameOnly(getPersonById(selectedTab)?.name ?? "")}'s share` : "Bill breakdown"}
+      >
+        <div className="space-y-2" data-testid="sheet-bill-breakdown">
+          {(() => {
+            const editable = !isPersonTab;
+            const row = (label: React.ReactNode, amount: number, testId: string, onEdit?: () => void) => {
+              const content = (
+                <>
+                  <span className="text-muted-foreground flex items-center gap-1.5 min-w-0">
+                    {label}
+                    {onEdit && <Pencil className="h-3 w-3 flex-shrink-0" />}
+                  </span>
+                  <span className="tabular-nums flex-shrink-0" data-testid={testId}>${amount.toFixed(2)}</span>
+                </>
+              );
+              return onEdit ? (
+                <button type="button" onClick={() => { setBreakdownOpen(false); onEdit(); }}
+                  className="w-full flex justify-between gap-3 text-sm py-1 -mx-1 px-1 rounded hover-elevate active-elevate-2 text-left"
+                  data-testid={`${testId}-edit`}>
+                  {content}
+                </button>
+              ) : (
+                <div className="flex justify-between gap-3 text-sm py-1">{content}</div>
+              );
+            };
+            return (
+              <>
+                {row("Subtotal", displayTotals.subtotal, "text-receipt-subtotal")}
+                {displayTotals.fees > 0 && row(feeLabel, displayTotals.fees, "text-receipt-fees", editable ? () => setFeeDialogOpen(true) : undefined)}
+                {row("Tax", displayTotals.tax, "text-receipt-tax")}
+                {row(<>Tip ({tipPercentage.toFixed(0)}%)</>, displayTotals.tip, "text-receipt-tip", editable ? openTipEditor : undefined)}
+                <div className="flex justify-between text-lg font-bold pt-2 border-t">
+                  <span>Total</span>
+                  <span className="tabular-nums">${displayTotals.total.toFixed(2)}</span>
+                </div>
+                {editable && !totalsMatch && items.length > 0 && (
+                  <button type="button" onClick={() => { setBreakdownOpen(false); setTotalsSheetOpen(true); }}
+                    className="w-full flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-left text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                    data-testid="button-breakdown-mismatch">
+                    <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+                    <span>Items don't add up to the receipt subtotal. <span className="underline font-medium">Fix totals</span></span>
+                  </button>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      </BottomSheet>
 
       <BottomSheet
         open={totalsSheetOpen}
