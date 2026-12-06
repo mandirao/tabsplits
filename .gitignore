@@ -10,3 +10,4 @@ vite.config.ts.*
 .env*
 !.env.example
 api/_app.mjs
+supabase/.temp/
