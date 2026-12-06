@@ -4,6 +4,8 @@
  * prompt can be run against real receipts outside the server.
  */
 
+import { toTitleCase } from "../shared/itemName";
+
 export const RECEIPT_SCAN_PROMPT = `Analyze this restaurant receipt image and extract ALL information in JSON format:
 {
   "restaurantName": "name of restaurant",
@@ -159,6 +161,14 @@ export function normalizeScanResult(data: any): any {
       quantity: m.quantity,
       price: +m.totalPrice.toFixed(2),
     }));
+  }
+
+  // Printed receipts are often all caps; the app shows names in Title Case.
+  if (typeof data.restaurantName === "string") data.restaurantName = toTitleCase(data.restaurantName);
+  if (Array.isArray(data.items)) {
+    for (const item of data.items) {
+      if (typeof item.name === "string") item.name = toTitleCase(item.name);
+    }
   }
 
   return data;

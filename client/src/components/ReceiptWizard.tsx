@@ -1544,7 +1544,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               <CardContent className="p-4">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Who paid the bill?</p>
                 <div className="space-y-2">
-                  {peopleWithColors.map(person => {
+                  {/* You (the usual payer, pre-selected) first; everyone else keeps tab order */}
+                  {[...peopleWithColors].sort((a, b) => Number(b.id === selfPersonId) - Number(a.id === selfPersonId)).map(person => {
                     const selected = payerId === person.id;
                     return (
                       <div key={person.id}
@@ -1634,7 +1635,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         )}
         {step === 8 && (
           <Button className="flex-1 h-12" onClick={handleNext} data-testid="button-wizard-done">
-            <Check className="h-4 w-4 mr-2" /> Done — View Receipt
+            <Check className="h-4 w-4 mr-2" /> View diner summaries
           </Button>
         )}
       </div>

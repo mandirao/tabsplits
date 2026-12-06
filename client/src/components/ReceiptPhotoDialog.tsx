@@ -8,9 +8,9 @@ export default function ReceiptPhotoDialog({ imageUrl }: { imageUrl: string | nu
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="gap-1.5" data-testid="button-view-receipt-image">
+        <Button size="sm" variant="ghost" className="h-7 -mr-2 px-2 gap-1.5 text-xs text-link" data-testid="button-view-receipt-image">
           <Image className="h-3.5 w-3.5" />
-          <span>View photo</span>
+          <span>Receipt photo</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-[95vw] max-h-[90vh] overflow-auto" aria-describedby={undefined}>
