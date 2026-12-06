@@ -359,35 +359,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
         model: "gpt-4o",
         messages: [{
           role: "user",
-          content: `Categorize each restaurant menu item as exactly one of: "appetizer", "meal", "drink", "dessert", or "other".
+          content: `Categorize each restaurant menu item as exactly one of: "appetizer", "meal", "drink", "dessert", or "other", and say whether it was clearly ordered for the whole table to share.
 
-Rules:
+Category rules:
 - "appetizer": starters — shared plates, small bites, dips, spreads, anything served before the main course
 - "meal": main courses — entrees, salads, soups, sandwiches, sides, any savory dish that is a full portion
 - "drink": any beverage — water, soda, juice, coffee, tea, beer, wine, cocktails, smoothies
 - "dessert": sweets — ice cream, cake, pie, cookies, pastries, any post-meal sweet
 - "other": service charges, fees, non-food items
 
+Shared rules ("shared": true only when the item itself is plainly for the table):
+- Bottles of wine or sake, pitchers, carafes, beer towers, punch bowls, large-format cocktails
+- Platters, boards, towers, "for the table", "family style", "for 2"/"for 4" dishes, whole fish/roasts sold for a group, bread service
+- NOT single servings: a glass of wine, a cocktail, an entree, a starter for one. When unsure, false
+
 Items (format: id|name):
 ${itemList}
 
-Return ONLY a JSON object mapping each ID to its category: {"id1": "meal", "id2": "drink", ...}`,
+Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1": {"category": "meal", "shared": false}, "id2": {"category": "drink", "shared": true}, ...}`,
         }],
-        max_tokens: 2000,
+        max_tokens: 3000,
       });
 
       const content = completion.choices[0]?.message?.content || "";
       const jsonMatch = content.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return res.status(500).json({ message: "Failed to parse AI response" });
 
-      const categories: Record<string, string> = JSON.parse(jsonMatch[0]);
+      const results: Record<string, unknown> = JSON.parse(jsonMatch[0]);
       const validCategories = ["appetizer", "meal", "drink", "dessert", "other"];
 
       const updatedItems = await Promise.all(
         items.map(item => {
-          const cat = categories[item.id];
+          const result = results[item.id];
+          // Accept the older bare-string answer ("meal") as well as {category, shared}.
+          const cat = typeof result === "string" ? result : (result as any)?.category;
           const category = validCategories.includes(cat) ? cat : "other";
-          return storage.updateReceiptItem(item.id, { category } as any);
+          const shared = typeof result === "object" && result !== null && (result as any).shared === true;
+          return storage.updateReceiptItem(item.id, { category, shared } as any);
         })
       );
 

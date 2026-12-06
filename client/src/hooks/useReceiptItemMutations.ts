@@ -20,7 +20,7 @@ export function useDeleteReceiptItem(receiptId: string | null) {
 export function useUpdateReceiptItem(receiptId: string | null) {
   const { toast } = useToast();
   return useMutation({
-    mutationFn: ({ itemId, data }: { itemId: string; data: { name: string; quantity: number; price: string; category?: string | null } }) =>
+    mutationFn: ({ itemId, data }: { itemId: string; data: { name: string; quantity: number; price: string; category?: string | null; shared?: boolean } }) =>
       apiRequest(`/api/items/${itemId}`, "PATCH", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });

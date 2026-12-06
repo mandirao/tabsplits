@@ -1,5 +1,6 @@
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Receipt } from "lucide-react";
 import { CATEGORY_PICKER_OPTIONS } from "@/lib/categories";
 
@@ -8,6 +9,8 @@ export interface ItemFieldsValue {
   quantity: number;
   price: string;
   category?: string | null;
+  /** For the whole table: split among everyone automatically. */
+  shared?: boolean;
 }
 
 interface ItemEditFieldsProps {
@@ -80,6 +83,18 @@ export default function ItemEditFields({ value, onChange, idPrefix, categoryTest
           })}
         </div>
       </div>
+      <label className="flex items-center gap-3 rounded-lg border px-3 py-2.5 cursor-pointer" htmlFor={`${idPrefix}-shared`}>
+        <span className="flex-1 min-w-0">
+          <span className="block text-sm font-medium">Shared by the whole table</span>
+          <span className="block text-xs text-muted-foreground">e.g. a bottle of wine or a platter. Split among everyone automatically.</span>
+        </span>
+        <Switch
+          id={`${idPrefix}-shared`}
+          checked={!!value.shared}
+          onCheckedChange={(checked) => onChange({ ...value, shared: checked })}
+          data-testid={`switch-${idPrefix}-shared`}
+        />
+      </label>
       {onMakeFee && (
         <button
           type="button"

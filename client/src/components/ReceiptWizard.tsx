@@ -40,18 +40,19 @@ import { getItemLineTotal, getItemShares, getPersonItemShare, getPersonTotals, d
 import { CAT_LABELS, CAT_LABELS_SINGULAR, getInitials, PERSON_COLORS } from "@/lib/categories";
 import { gcd, firstNameOnly as firstName } from "@/lib/receiptSummary";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
+import { planFormat, suggestFormat, type DiningFormat } from "@shared/diningFormat";
 import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 
-const STEP_LABELS = ["Scan receipt", "Verify item details", "Choose meal format", "Add diners", "Assign items", "Choose tip amount", "Review diner totals", "Choose who paid", "Share the tab"];
-const STEP_PILLS = ["Scan", "Items", "Format", "Diners", "Assign", "Tip", "Review", "Paid by", "Share"];
+const STEP_LABELS = ["Scan receipt", "Verify item details", "Add diners", "Choose meal format", "Assign items", "Choose tip amount", "Review diner totals", "Choose who paid", "Share the tab"];
+const STEP_PILLS = ["Scan", "Items", "Diners", "Format", "Assign", "Tip", "Review", "Paid by", "Share"];
 const STEP_SUBTITLES = [
   "Take or upload a photo of your receipt",
   "Verify items and review categories",
-  "How did your table split the bill?",
   "Who's splitting the bill?",
+  "How did your table split the bill?",
   "Match items to people",
   "Confirm the tip amount",
   "Check each person's bill before sharing",
@@ -59,7 +60,6 @@ const STEP_SUBTITLES = [
   "Send the bill to your diners",
 ];
 
-type DiningFormat = "family" | "courses" | "mixed";
 
 /** Plain-language lines for the review step's bill check. */
 function describeBillProblems(check: BillCheck): string[] {
@@ -123,7 +123,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [seqProcessed, setSeqProcessed] = useState<Set<string>>(new Set());
 
   // Assign step — full item edit sheet
-  const [assignEditSheet, setAssignEditSheet] = useState<{ id: string; name: string; quantity: number; price: string; category: string | null } | null>(null);
+  const [assignEditSheet, setAssignEditSheet] = useState<{ id: string; name: string; quantity: number; price: string; category: string | null; shared: boolean } | null>(null);
   const [assignItemToDelete, setAssignItemToDelete] = useState<string | null>(null);
 
   // Step 6 review
@@ -420,7 +420,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // Auto-add the logged-in user when entering the Add Diners step
   useEffect(() => {
-    if (step !== 3 || !receiptId || !user || selfAddedRef.current) return;
+    if (step !== 2 || !receiptId || !user || selfAddedRef.current) return;
     // Wait until people data has loaded
     if (!allPeople) return;
     selfAddedRef.current = true;
@@ -439,7 +439,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receiptId, user, receiptPeople.length, allPeople.length]);
 
-  // ─── Step 3: Diners ───────────────────────────────────────────────────────
+  // ─── Step 2: Diners ───────────────────────────────────────────────────────
   const [newPersonName, setNewPersonName] = useState("");
   const [newPersonLastName, setNewPersonLastName] = useState("");
   const [newPersonPhone, setNewPersonPhone] = useState("");
@@ -643,22 +643,17 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   };
 
   // ─── Auto-assign based on dining format ──────────────────────────────────
+  // planFormat (shared/diningFormat.ts) is the same rule the Format step's
+  // preview shows. Items someone has already assigned are left alone.
   useEffect(() => {
-    if (step !== 4 || !receiptId || !diningFormat || diningFormat === "mixed") return;
+    if (step !== 4 || !receiptId || !diningFormat) return;
     if (autoAssignApplied.current) return;
     if (items.length === 0 || peopleWithColors.length === 0) return;
     autoAssignApplied.current = true;
 
     const allIds = peopleWithColors.map(p => p.id);
-    const toAssign: ReceiptItem[] = [];
-
-    if (diningFormat === "family") {
-      // Assign everyone to all non-drink items
-      toAssign.push(...items.filter(i => i.category !== "drink"));
-    } else if (diningFormat === "courses") {
-      // Assign everyone to appetizers + desserts + other; meals and drinks stay individual
-      toAssign.push(...items.filter(i => i.category === "appetizer" || i.category === "dessert" || i.category === "other"));
-    }
+    const sharedIds = new Set(planFormat(items, diningFormat).sharedIds);
+    const toAssign = items.filter(i => sharedIds.has(i.id) && !((i.assignedTo as string[]) ?? []).length);
 
     if (toAssign.length === 0) {
       setAutoAssignDone(true);
@@ -673,14 +668,29 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           )
         );
         await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-        const label = diningFormat === "family" ? "food items assigned to everyone" : "shared items assigned to everyone";
-        toast({ title: `Auto-assigned: ${toAssign.length} ${label}` });
+        toast({ title: `Split ${toAssign.length} shared item${toAssign.length === 1 ? "" : "s"} among everyone` });
       } catch { /* silent — user can still assign manually */ }
       finally { setAutoAssignDone(true); }
     };
     run();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receiptId, diningFormat, items.length, peopleWithColors.length]);
+
+  // A different format (after going back from Assign) gets its own auto-assign pass.
+  useEffect(() => {
+    autoAssignApplied.current = false;
+    setAutoAssignDone(false);
+  }, [diningFormat]);
+
+  // ─── Format step: pre-select the suggested format ─────────────────────────
+  useEffect(() => {
+    if (step !== 3 || diningFormat || !receiptId) return;
+    const suggestion = suggestFormat(items, peopleWithColors.length);
+    if (!suggestion) return;
+    setDiningFormat(suggestion.format);
+    apiRequest(`/api/receipts/${receiptId}`, "PATCH", { diningFormat: suggestion.format }).catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, receiptId, items.length, peopleWithColors.length]);
 
   // ─── Sequential item order (same category order as the Assign display) ──
   const CAT_SEQ_ORDER = ["appetizer", "meal", "dessert", "other", "drink"] as const;
@@ -692,8 +702,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // ─── Auto-advance: open the next unassigned item when no sheet is open ───
   useEffect(() => {
     if (step !== 4 || !autoAdvanceMode || assignSheet) return;
-    // Wait until auto-assign has finished (or not needed for mixed)
-    if (!autoAssignDone && diningFormat !== "mixed") return;
+    // Wait until auto-assign has finished
+    if (!autoAssignDone) return;
     if (items.length === 0 || peopleWithColors.length === 0) return;
 
     const seq = getSeqItems(items, seqProcessed);
@@ -708,7 +718,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // ─── Navigation ───────────────────────────────────────────────────────────
   const handleNext = async () => {
-    if (step === 3 && pendingNewDinerName) {
+    if (step === 2 && pendingNewDinerName) {
       // A name typed into "New diner" but never confirmed with "Add diner"
       // used to be thrown away by Continue, so that person was missing from
       // every assign sheet.
@@ -741,8 +751,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   const nextDisabled = (() => {
     if (step === 0) return !previewUrl || isScanning;
-    if (step === 2) return !diningFormat;
-    if (step === 3) return addPersonMutation.isPending;
+    if (step === 2) return addPersonMutation.isPending;
+    if (step === 3) return !diningFormat;
     return false;
   })();
 
@@ -819,11 +829,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             )}
           </div>
         </div>
-        <div className="h-1.5 bg-muted rounded-full overflow-hidden">
-          <div className="h-full bg-primary rounded-full transition-all duration-500" style={{ width: `${((step + 1) / 9) * 100}%` }} />
-        </div>
-        {/* Step pills: no scrollbar; a fade + chevron on the clipped edge hints there's more */}
-        <div className="relative mt-2">
+        {/* Step pills double as the progress indicator: no scrollbar; a fade + chevron on the clipped edge hints there's more */}
+        <div className="relative">
           <div
             ref={pillScrollerRef}
             onScroll={updatePillOverflow}
@@ -926,74 +933,108 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             receiptId={receiptId!}
             items={items}
             receipt={receipt}
-            onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })}
+            onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
             isCategorizing={isCategorizing}
           />
         )}
 
-        {/* ────────────────────────────── STEP 2: FORMAT ────────────────────────────── */}
-        {step === 2 && (() => {
+        {/* ────────────────────────────── STEP 3: FORMAT ────────────────────────────── */}
+        {step === 3 && (() => {
           const formats = [
             {
               id: "family" as DiningFormat,
               icon: Utensils,
               label: "Family Style",
-              lines: ["All food split equally.", "People pay for their own drinks."],
+              description: "All food split equally. People pay for their own drinks.",
             },
             {
               id: "courses" as DiningFormat,
               icon: Layers,
               label: "Coursed",
-              lines: ["Apps & desserts split equally.", "People pay for their own entree and drinks."],
+              description: "Apps & desserts split equally. People pay for their own entrée and drinks.",
             },
             {
               id: "mixed" as DiningFormat,
               icon: Shuffle,
-              label: "Mixed Bag",
-              lines: ["Full manual control.", "Assign every item yourself."],
+              label: "Item by item",
+              description: "Assign each item to whoever had it.",
             },
           ];
+          const suggestion = suggestFormat(items, peopleWithColors.length);
+          const ASSIGN_NOUNS: Record<string, [string, string]> = {
+            appetizer: ["app", "apps"], meal: ["entrée", "entrées"], drink: ["drink", "drinks"],
+            dessert: ["dessert", "desserts"], other: ["other item", "other items"], __none__: ["item", "items"],
+          };
+          const ASSIGN_ORDER = ["meal", "drink", "appetizer", "dessert", "other", "__none__"];
+          const describePlan = (fmt: DiningFormat) => {
+            const plan = planFormat(items, fmt);
+            const parts = ASSIGN_ORDER.filter(k => plan.toAssign[k]).map(k => {
+              const count = plan.toAssign[k];
+              return `${count} ${ASSIGN_NOUNS[k][count === 1 ? 0 : 1]}`;
+            });
+            const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} & ${parts[parts.length - 1]}` : parts[0];
+            return {
+              shared: plan.sharedIds.length > 0 ? `Splits ${plan.sharedIds.length} among everyone` : null,
+              assign: plan.toAssignCount > 0 ? `you assign ${list}` : "nothing left to assign",
+            };
+          };
           return (
-            <div className="p-4">
-              <div className="grid grid-cols-3 gap-3 items-stretch">
-                {formats.map(fmt => {
-                  const Icon = fmt.icon;
-                  const selected = diningFormat === fmt.id;
-                  return (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      onClick={() => {
-                        setDiningFormat(fmt.id);
-                        if (receiptId) {
-                          apiRequest(`/api/receipts/${receiptId}`, "PATCH", { diningFormat: fmt.id });
-                        }
-                      }}
-                      className={`relative rounded-lg border-2 flex flex-col items-center p-4 text-center transition-colors min-h-[160px] ${selected ? "border-primary bg-primary/5" : "border-border hover-elevate"}`}
-                      data-testid={`button-format-${fmt.id}`}
-                    >
-                      {selected && (
-                        <span className="absolute top-2 right-2">
-                          <CheckCircle2 className="h-4 w-4 text-primary" />
-                        </span>
-                      )}
-                      <div className={`h-10 w-10 rounded-full flex items-center justify-center mb-2.5 ${selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
-                        <Icon className="h-5 w-5" />
+            <div className="p-4 space-y-3">
+              {suggestion && (
+                <div className="flex items-start gap-2 text-sm" data-testid="text-format-suggestion">
+                  <Sparkles className="h-4 w-4 text-primary flex-shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-medium">{formats.find(f => f.id === suggestion.format)!.label}</span>
+                    <span className="text-muted-foreground"> looks right: {suggestion.reason}.</span>
+                  </p>
+                </div>
+              )}
+              {formats.map(fmt => {
+                const Icon = fmt.icon;
+                const selected = diningFormat === fmt.id;
+                const isSuggested = suggestion?.format === fmt.id;
+                const plan = describePlan(fmt.id);
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    onClick={() => {
+                      setDiningFormat(fmt.id);
+                      if (receiptId) {
+                        apiRequest(`/api/receipts/${receiptId}`, "PATCH", { diningFormat: fmt.id });
+                      }
+                    }}
+                    className={`w-full rounded-lg border-2 flex items-start gap-3 p-3.5 text-left transition-colors ${selected ? "border-primary bg-primary/5" : "border-border hover-elevate"}`}
+                    data-testid={`button-format-${fmt.id}`}
+                    aria-pressed={selected}
+                  >
+                    <div className={`h-10 w-10 rounded-full flex items-center justify-center flex-shrink-0 ${selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className={`text-sm font-semibold ${selected ? "text-primary" : ""}`}>{fmt.label}</p>
+                        {isSuggested && (
+                          <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-primary/15 text-primary">Suggested</span>
+                        )}
                       </div>
-                      <p className={`text-sm font-semibold leading-tight mb-2 ${selected ? "text-primary" : ""}`}>{fmt.label}</p>
-                      {fmt.lines.map((line, i) => (
-                        <p key={i} className="text-xs leading-snug text-muted-foreground">{line}</p>
-                      ))}
-                    </button>
-                  );
-                })}
-              </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">{fmt.description}</p>
+                      {items.length > 0 && (
+                        <p className="text-xs font-medium mt-1.5" data-testid={`text-format-plan-${fmt.id}`}>
+                          {plan.shared ? `${plan.shared} · ${plan.assign}` : plan.assign.charAt(0).toUpperCase() + plan.assign.slice(1)}
+                        </p>
+                      )}
+                    </div>
+                    {selected && <CheckCircle2 className="h-5 w-5 text-primary flex-shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
           );
         })()}
 
-        {/* ────────────────────────────── STEP 3: DINERS ────────────────────────────── */}
-        {step === 3 && (
+        {/* ────────────────────────────── STEP 2: DINERS ────────────────────────────── */}
+        {step === 2 && (
           <div className="p-4 space-y-4">
             {/* Current diners on this receipt */}
             {receiptPeople.length > 0 && (
@@ -1139,7 +1180,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                             (item?.assignedQuantities as Record<string, number>) || {},
                           );
                         }}
-                        onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })} />
+                        onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                     );
                   })}
                   {/* Unassigned/uncategorized */}
@@ -1157,7 +1198,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                           (item?.assignedQuantities as Record<string, number>) || {},
                         );
                       }}
-                      onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })} />
+                      onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                   )}
                 </CardContent>
               </Card>
@@ -1176,7 +1217,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                         (item?.assignedQuantities as Record<string, number>) || {},
                       );
                     }}
-                    onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })} />
+                    onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                 </CardContent>
               </Card>
             )}
@@ -1374,7 +1415,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                                 <p className="text-sm font-medium leading-tight truncate">{item.name}</p>
                                 <button
                                   type="button"
-                                  onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })}
+                                  onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
                                   className="p-1 rounded-md text-muted-foreground hover-elevate active-elevate-2 flex-shrink-0"
                                   data-testid={`button-review-edit-${item.id}`}
                                 >
@@ -1578,7 +1619,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           <Button className="flex-1 h-12" onClick={handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
             {tipSaving
               ? <Loader2 className="h-4 w-4 animate-spin" />
-              : step === 3 && pendingNewDinerName
+              : step === 2 && pendingNewDinerName
                 ? <span className="truncate">Add {firstName(pendingNewDinerName)} &amp; continue</span>
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
@@ -1857,7 +1898,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               onClick={() => {
                 if (!assignEditSheet) return;
                 saveAssignEdit.mutate(
-                  { itemId: assignEditSheet.id, data: { name: assignEditSheet.name, quantity: assignEditSheet.quantity, price: assignEditSheet.price, category: assignEditSheet.category } },
+                  { itemId: assignEditSheet.id, data: { name: assignEditSheet.name, quantity: assignEditSheet.quantity, price: assignEditSheet.price, category: assignEditSheet.category, shared: assignEditSheet.shared } },
                   { onSuccess: () => setAssignEditSheet(null) }
                 );
               }}
@@ -2108,7 +2149,14 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
                   <Pencil className="h-3 w-3" />
                 </button>
               </div>
-              <p className="text-xs text-muted-foreground tabular-nums mt-0.5">${parseFloat(item.price).toFixed(2)}</p>
+              <p className="text-xs text-muted-foreground tabular-nums mt-0.5">
+                ${parseFloat(item.price).toFixed(2)}
+                {item.shared && (
+                  <span className="ml-1.5 inline-flex items-center gap-0.5 text-[11px] font-medium px-1.5 py-px rounded-full bg-primary/10 text-primary" data-testid={`badge-shared-${item.id}`}>
+                    <Users className="h-2.5 w-2.5" /> Shared by the table
+                  </span>
+                )}
+              </p>
             </div>
             {/* Category pill column — far right */}
             <div className="px-2 self-stretch flex items-center flex-shrink-0">

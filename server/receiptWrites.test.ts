@@ -22,7 +22,8 @@ const DDL = `
     share_token varchar UNIQUE, paid_by_id varchar, dining_format text);
   CREATE TABLE receipt_items (id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
     receipt_id varchar NOT NULL REFERENCES receipts(id), name text NOT NULL, quantity integer NOT NULL DEFAULT 1,
-    price numeric(10,2) NOT NULL, assigned_to jsonb DEFAULT '[]', assigned_quantities jsonb DEFAULT '{}', category text);
+    price numeric(10,2) NOT NULL, assigned_to jsonb DEFAULT '[]', assigned_quantities jsonb DEFAULT '{}', category text,
+    shared boolean NOT NULL DEFAULT false);
   CREATE TABLE people (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), user_id varchar REFERENCES users(id),
     name text NOT NULL, phone text, email text, venmo_username text, is_regular integer NOT NULL DEFAULT 0);
   CREATE TABLE receipt_people (id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
