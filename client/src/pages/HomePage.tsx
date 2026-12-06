@@ -552,11 +552,15 @@ export default function HomePage() {
 
       <ReceiptWizard
         open={wizardOpen}
-        onClose={(receiptId) => {
+        onClose={(receiptId, completed) => {
           setWizardOpen(false);
-          if (receiptId) {
+          if (!receiptId) return;
+          if (completed) {
             sessionStorage.setItem("wizard_done_receipt", receiptId);
             setLocation(`/receipt/${receiptId}/summary`);
+          } else {
+            // "Exit to receipt" mid-wizard: go to the admin edit view
+            setLocation(`/receipt/${receiptId}`);
           }
         }}
       />

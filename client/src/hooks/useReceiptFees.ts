@@ -13,7 +13,12 @@ import type { Receipt, ReceiptItem } from "@shared/schema";
  * same state: if items matched the subtotal before, the subtotal moves with
  * the amount so they still match after.
  */
-export function useReceiptFees(receiptId: string | null, receipt: Receipt | undefined, items: ReceiptItem[]) {
+export function useReceiptFees(
+  receiptId: string | null,
+  receipt: Receipt | undefined,
+  items: ReceiptItem[],
+  { quiet = false }: { quiet?: boolean } = {}, // quiet: no success toasts (errors still show)
+) {
   const { toast } = useToast();
   const [pending, setPending] = useState(false);
 
@@ -65,7 +70,7 @@ export function useReceiptFees(receiptId: string | null, receipt: Receipt | unde
       await patchFees(before).catch(() => {});
       throw err;
     }
-    toast({ title: "Moved to fees", description: `${item.name} will be split like tax.` });
+    if (!quiet) toast({ title: "Moved to fees", description: `${item.name} will be split like tax.` });
   }, "Couldn't move that to fees");
 
   /** Edits the fee's name and amount; an amount of 0 removes it. */
