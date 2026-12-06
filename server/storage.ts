@@ -18,6 +18,7 @@ import {
   users,
 } from "../shared/schema";
 import { getPersonTotals } from "../shared/splitMath";
+import { rankDiners, type TabHistory } from "../shared/dinerRanking";
 import { deleteReceiptCascade, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
 import { db } from "./db";
 import { eq, and, isNull, or, desc, sql } from "drizzle-orm";
@@ -53,7 +54,7 @@ export interface IStorage {
   // People operations
   createPerson(person: InsertPerson): Promise<Person>;
   getPerson(id: string): Promise<Person | undefined>;
-  getAllPeople(userId: string): Promise<Person[]>;
+  getAllPeople(userId: string): Promise<Array<Person & TabHistory>>;
   getRegulars(userId: string): Promise<Person[]>;
   updatePerson(id: string, person: Partial<InsertPerson>): Promise<Person>;
   deletePerson(id: string): Promise<void>;
@@ -221,11 +222,18 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getAllPeople(userId: string): Promise<Person[]> {
-    return await db
-      .select()
-      .from(people)
-      .where(eq(people.userId, userId));
+  /** Every saved diner, most likely to be on the next tab first. */
+  async getAllPeople(userId: string): Promise<Array<Person & TabHistory>> {
+    const [allPeople, tabs] = await Promise.all([
+      db.select().from(people).where(eq(people.userId, userId)),
+      db
+        .select({ personId: receiptPeople.personId, date: receipts.date })
+        .from(receiptPeople)
+        .innerJoin(people, eq(receiptPeople.personId, people.id))
+        .innerJoin(receipts, eq(receiptPeople.receiptId, receipts.id))
+        .where(eq(people.userId, userId)),
+    ]);
+    return rankDiners(allPeople, tabs);
   }
 
   async getRegulars(userId: string): Promise<Person[]> {

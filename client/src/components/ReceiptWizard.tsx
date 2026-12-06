@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
+import DinersStep, { type RankedPerson } from "@/components/DinersStep";
 import TipCalculator from "@/components/TipCalculator";
 import { apiRequest } from "@/lib/queryClient";
 import { SCAN_JPEG_QUALITY, scanImageScale, trySessionStore } from "@/lib/imageUtils";
@@ -15,7 +16,7 @@ import { useUpload } from "@/hooks/use-upload";
 import {
   Camera, Upload, Loader2, RotateCw, RotateCcw, Check, ArrowLeft, ArrowRight,
   Sparkles, Users, Plus, X, CheckCircle2, Circle, AlertTriangle,
-  Pencil, Trash2, Phone, MinusCircle, UserPlus, Utensils, Layers, Shuffle, ImageIcon,
+  Pencil, Trash2, MinusCircle, UserPlus, Utensils, Layers, Shuffle, ImageIcon,
   Share2, Copy, MessageSquare, ChevronRight,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -210,7 +211,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     enabled: !!receiptId,
   });
 
-  const { data: allPeople = [] } = useQuery<Person[]>({
+  const { data: allPeople = [] } = useQuery<RankedPerson[]>({
     queryKey: ["/api/people"],
     enabled: !!receiptId,
   });
@@ -223,7 +224,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const getPersonColor = (pid: string) =>
     peopleWithColors.find(p => p.id === pid)?.color ?? PERSON_COLORS[0];
 
-  const availablePeople = allPeople.filter(p => !receiptPeople.find(rp => rp.id === p.id));
 
   // Populate diningFormat and paidBy from saved receipt data (once per open session)
   useEffect(() => {
@@ -445,43 +445,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   }, [step, receiptId, user, receiptPeople.length, allPeople.length]);
 
   // ─── Step 2: Diners ───────────────────────────────────────────────────────
-  const [newPersonName, setNewPersonName] = useState("");
-  const [newPersonLastName, setNewPersonLastName] = useState("");
-  const [newPersonPhone, setNewPersonPhone] = useState("");
-  const [isAddingPerson, setIsAddingPerson] = useState(false);
-  const [addMode, setAddMode] = useState<"contacts" | "manual">("manual");
-  const [pendingContact, setPendingContact] = useState<{ name: string; phone: string } | null>(null);
-  const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
-
-  const handleOpenContacts = async () => {
-    try {
-      const contacts = await (navigator as any).contacts.select(["name", "tel"], { multiple: false });
-      if (contacts?.length > 0) {
-        const c = contacts[0];
-        const name = c.name?.[0] ?? "";
-        const phone = c.tel?.[0] ?? "";
-        if (name) addPersonMutation.mutate({ name, phone: phone || undefined });
-      }
-    } catch (e: any) {
-      if (e?.name !== "AbortError") {
-        toast({ title: "Could not open contacts", description: "Try adding manually instead.", variant: "destructive" });
-      }
-    }
-  };
-
-  const openAddPerson = () => {
-    setAddMode(contactsSupported ? "contacts" : "manual");
-    setPendingContact(null);
-    setNewPersonName("");
-    setNewPersonLastName("");
-    setNewPersonPhone("");
-    setIsAddingPerson(true);
-  };
-
-  const pendingNewDinerName = isAddingPerson && addMode === "manual"
-    ? [newPersonName.trim(), newPersonLastName.trim()].filter(Boolean).join(" ")
-    : "";
-
   const addPersonMutation = useMutation({
     mutationFn: async ({ name, phone }: { name: string; phone?: string }) => {
       const person: Person = await apiRequest("/api/people", "POST", { name, phone: phone || null, isRegular: 1 });
@@ -491,8 +454,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
-      setNewPersonName(""); setNewPersonLastName(""); setNewPersonPhone(""); setIsAddingPerson(false);
-      setPendingContact(null);
     },
     onError: (err: any) => toast({ title: "Failed to add person", description: err.message, variant: "destructive" }),
   });
@@ -721,17 +682,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // ─── Navigation ───────────────────────────────────────────────────────────
   const handleNext = async () => {
-    if (step === 2 && pendingNewDinerName) {
-      // A name typed into "New diner" but never confirmed with "Add diner"
-      // used to be thrown away by Continue, so that person was missing from
-      // every assign sheet.
-      try {
-        await addPersonMutation.mutateAsync({ name: pendingNewDinerName, phone: newPersonPhone.trim() || undefined });
-        await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
-      } catch {
-        return; // onError already showed a toast; stay on this step
-      }
-    }
     if (step === 6) {
       // Walk through each diner before leaving the review, so a $0.43 total
       // gets looked at instead of skipped.
@@ -1044,121 +994,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
         {/* ────────────────────────────── STEP 2: DINERS ────────────────────────────── */}
         {step === 2 && (
-          <div className="p-4 space-y-4">
-            {/* Current diners on this receipt */}
-            {receiptPeople.length > 0 && (
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">On this tab</p>
-                  <div className="space-y-2">
-                    {peopleWithColors.map(person => (
-                      <div key={person.id} className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div className="h-8 w-8 rounded-full flex items-center justify-center text-white text-xs font-semibold flex-shrink-0" style={{ backgroundColor: person.color }}>
-                            {getInitials(person.name)}
-                          </div>
-                          <span className="font-medium text-sm">{person.name}</span>
-                        </div>
-                        <Button size="icon" variant="ghost" onClick={() => removeFromReceipt(person.id)} className="h-8 w-8 text-muted-foreground" data-testid={`button-remove-person-${person.id}`}>
-                          <X className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Add from existing regulars */}
-            {availablePeople.length > 0 && (
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Add from regulars</p>
-                  <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto">
-                    {availablePeople.map(person => (
-                      <button key={person.id} type="button" onClick={() => addExistingToReceipt(person.id)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm hover-elevate active-elevate-2 flex-shrink-0" data-testid={`button-add-regular-${person.id}`}>
-                        <Plus className="h-3.5 w-3.5" />
-                        {person.name}
-                      </button>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Add new person */}
-            <Card>
-              <CardContent className="p-4">
-                {!isAddingPerson ? (
-                  <Button variant="outline" className="w-full" onClick={openAddPerson} data-testid="button-add-new-person">
-                    <Plus className="h-4 w-4 mr-2" /> Add new diner
-                  </Button>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium">New diner</p>
-                      <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground" onClick={() => { setIsAddingPerson(false); setPendingContact(null); }}>
-                        <X className="h-4 w-4" />
-                      </Button>
-                    </div>
-
-                    {/* From Contacts / Manual tabs */}
-                    <div className="flex gap-1 bg-muted rounded-md p-1">
-                      {([
-                        { id: "contacts" as const, label: "From Contacts", icon: Phone },
-                        { id: "manual" as const, label: "Manual", icon: UserPlus },
-                      ]).map(({ id, label, icon: Icon }) => (
-                        <button key={id} type="button"
-                          onClick={() => { setAddMode(id); setPendingContact(null); setNewPersonName(""); setNewPersonLastName(""); setNewPersonPhone(""); }}
-                          className={`flex-1 flex items-center justify-center gap-1.5 text-sm font-medium py-1.5 rounded transition-colors ${addMode === id ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"}`}
-                          data-testid={`button-add-mode-${id}`}>
-                          <Icon className="h-3.5 w-3.5" />{label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Contacts mode */}
-                    {addMode === "contacts" && (
-                      <div className="space-y-3">
-                        {contactsSupported ? (
-                          <Button variant="outline" className="w-full" onClick={handleOpenContacts} disabled={addPersonMutation.isPending} data-testid="button-open-contacts">
-                            {addPersonMutation.isPending
-                              ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Adding…</>
-                              : <><Phone className="h-4 w-4 mr-2" /> Choose from Contacts</>}
-                          </Button>
-                        ) : (
-                          <p className="text-sm text-muted-foreground text-center py-3">
-                            Contact picking isn't supported in this browser. Switch to Manual.
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Manual mode */}
-                    {addMode === "manual" && (
-                      <div className="space-y-2">
-                        <div className="flex gap-2">
-                          <Input className="flex-1" placeholder="First *" value={newPersonName} onChange={e => setNewPersonName(e.target.value)} data-testid="input-new-person-first" autoFocus />
-                          <Input className="flex-1" placeholder="Last" value={newPersonLastName} onChange={e => setNewPersonLastName(e.target.value)} data-testid="input-new-person-last" />
-                        </div>
-                        <Input placeholder="Phone (optional)" type="tel" value={newPersonPhone} onChange={e => setNewPersonPhone(e.target.value)} data-testid="input-new-person-phone" />
-                        <Button className="w-full" disabled={!newPersonName.trim() || addPersonMutation.isPending}
-                          onClick={() => addPersonMutation.mutate({ name: [newPersonName.trim(), newPersonLastName.trim()].filter(Boolean).join(" "), phone: newPersonPhone.trim() || undefined })}
-                          data-testid="button-save-new-person">
-                          {addPersonMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add diner"}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {receiptPeople.length === 0 && (
-              <p className="text-center text-sm text-muted-foreground">Add at least one diner to continue.</p>
-            )}
-          </div>
+          <DinersStep
+            onTab={peopleWithColors}
+            allPeople={allPeople}
+            adding={addPersonMutation.isPending}
+            onAddNew={(name, phone) => addPersonMutation.mutateAsync({ name, phone })}
+            onAddExisting={addExistingToReceipt}
+            onRemove={removeFromReceipt}
+          />
         )}
 
         {/* ────────────────────────────── STEP 4: ASSIGN ────────────────────────────── */}
@@ -1627,8 +1470,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           <Button className="flex-1 h-12" onClick={handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
             {tipSaving
               ? <Loader2 className="h-4 w-4 animate-spin" />
-              : step === 2 && pendingNewDinerName
-                ? <span className="truncate">Add {firstName(pendingNewDinerName)} &amp; continue</span>
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
                 : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
