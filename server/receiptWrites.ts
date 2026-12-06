@@ -1,8 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as schema from "../shared/schema";
-import { receipts, receiptItems, receiptPeople, payments, numericStringSchema, type Receipt, type ReceiptItem } from "../shared/schema";
+import { receipts, receiptItems, receiptPeople, payments, people, numericStringSchema, type Receipt, type ReceiptItem } from "../shared/schema";
 
 // Multi-statement receipt writes that must succeed or fail as a unit. They take
 // the database handle as a parameter (rather than importing ./db) so tests can
@@ -89,5 +89,89 @@ export async function removeDinerFromReceipt(database: Database, receiptId: stri
       .where(and(eq(receipts.id, receiptId), eq(receipts.paidById, personId)));
     await tx.delete(payments).where(and(eq(payments.receiptId, receiptId), eq(payments.personId, personId)));
     await tx.delete(receiptPeople).where(and(eq(receiptPeople.receiptId, receiptId), eq(receiptPeople.personId, personId)));
+  });
+}
+
+/**
+ * Removes a saved diner from the user's list. Someone who was never on a tab
+ * is deleted outright; someone on past tabs is archived instead, so those tabs
+ * (and what everyone owed on them) stay exactly as they were.
+ */
+export async function removeSavedDiner(database: Database, personId: string): Promise<"deleted" | "archived"> {
+  return database.transaction(async tx => {
+    const [onTab] = await tx.select({ id: receiptPeople.id }).from(receiptPeople)
+      .where(eq(receiptPeople.personId, personId)).limit(1);
+    const [paid] = await tx.select({ id: payments.id }).from(payments)
+      .where(eq(payments.personId, personId)).limit(1);
+    const [payer] = await tx.select({ id: receipts.id }).from(receipts)
+      .where(eq(receipts.paidById, personId)).limit(1);
+    if (onTab || paid || payer) {
+      await tx.update(people).set({ archivedAt: new Date() }).where(eq(people.id, personId));
+      return "archived";
+    }
+    await tx.delete(people).where(eq(people.id, personId));
+    return "deleted";
+  });
+}
+
+/**
+ * Folds a duplicate diner into another of the same user's diners, all-or-nothing:
+ * every tab, item assignment, payment and "paid by" moves to `intoId`, contact
+ * details fill in where `intoId` has none, and the duplicate is deleted.
+ */
+export async function mergeDiners(database: Database, userId: string, fromId: string, intoId: string): Promise<void> {
+  if (fromId === intoId) throw new Error("Can't merge a diner into themselves");
+  await database.transaction(async tx => {
+    const both = await tx.select().from(people)
+      .where(and(eq(people.userId, userId), inArray(people.id, [fromId, intoId])));
+    const from = both.find(p => p.id === fromId);
+    const into = both.find(p => p.id === intoId);
+    if (!from || !into) throw new Error("Person not found");
+
+    const userReceiptIds = (await tx.select({ id: receipts.id }).from(receipts).where(eq(receipts.userId, userId))).map(r => r.id);
+
+    if (userReceiptIds.length > 0) {
+      // Tabs: move the duplicate's seat, or drop it where both were on the tab.
+      const rows = await tx.select().from(receiptPeople)
+        .where(and(inArray(receiptPeople.receiptId, userReceiptIds), inArray(receiptPeople.personId, [fromId, intoId])));
+      const intoReceipts = new Set(rows.filter(r => r.personId === intoId).map(r => r.receiptId));
+      for (const row of rows.filter(r => r.personId === fromId)) {
+        if (intoReceipts.has(row.receiptId)) await tx.delete(receiptPeople).where(eq(receiptPeople.id, row.id));
+        else await tx.update(receiptPeople).set({ personId: intoId }).where(eq(receiptPeople.id, row.id));
+      }
+
+      // Items: swap the id; where both shared an item, their shares add up.
+      const items = await tx.select().from(receiptItems).where(inArray(receiptItems.receiptId, userReceiptIds));
+      for (const item of items) {
+        const assignedTo = (item.assignedTo as string[] | null) ?? [];
+        const qtys = { ...((item.assignedQuantities as Record<string, number> | null) ?? {}) };
+        if (!assignedTo.includes(fromId) && !(fromId in qtys)) continue;
+        // Same weights as splitMath: with custom shares a missing entry counts as 1,
+        // without them everyone counts 1. Both on the item → their weights add up.
+        const custom = assignedTo.some(id => (qtys[id] ?? 0) > 0);
+        const weight = (id: string) => (custom ? (qtys[id] ?? 1) : 1);
+        if (assignedTo.includes(fromId) && assignedTo.includes(intoId)) {
+          qtys[intoId] = weight(intoId) + weight(fromId);
+        } else if (fromId in qtys) {
+          qtys[intoId] = qtys[fromId];
+        }
+        delete qtys[fromId];
+        const merged = Array.from(new Set(assignedTo.map(id => (id === fromId ? intoId : id))));
+        await tx.update(receiptItems).set({ assignedTo: merged, assignedQuantities: qtys }).where(eq(receiptItems.id, item.id));
+      }
+
+      await tx.update(payments).set({ personId: intoId })
+        .where(and(inArray(payments.receiptId, userReceiptIds), eq(payments.personId, fromId)));
+      await tx.update(receipts).set({ paidById: intoId })
+        .where(and(inArray(receipts.id, userReceiptIds), eq(receipts.paidById, fromId)));
+    }
+
+    await tx.update(people).set({
+      phone: into.phone ?? from.phone,
+      email: into.email ?? from.email,
+      venmoUsername: into.venmoUsername ?? from.venmoUsername,
+      archivedAt: null,
+    }).where(eq(people.id, intoId));
+    await tx.delete(people).where(eq(people.id, fromId));
   });
 }

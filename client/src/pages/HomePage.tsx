@@ -29,6 +29,7 @@ import { getInitials } from "@/lib/categories";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import type { Receipt, ReceiptItem, Person } from "@shared/schema";
+import { describeHistory, type RankedPerson } from "@/components/DinersStep";
 
 interface ReceiptWithDetails extends Receipt {
   items?: ReceiptItem[];
@@ -41,7 +42,7 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
-  const [deleteDialogPerson, setDeleteDialogPerson] = useState<Person | null>(null);
+  const [deleteDialogPerson, setDeleteDialogPerson] = useState<RankedPerson | null>(null);
 
   // Add-diner state
   const [isAdding, setIsAdding] = useState(false);
@@ -53,10 +54,16 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
 
   const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
 
-  const { data: people = [], isLoading } = useQuery<Person[]>({
+  const { data: people = [], isLoading } = useQuery<RankedPerson[]>({
     queryKey: ["/api/people"],
     enabled: open,
   });
+
+  // Likely duplicates of the diner being removed: same first name, offered as merge targets.
+  const firstNameKey = (name: string) => name.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  const mergeTargets = deleteDialogPerson
+    ? people.filter(p => p.id !== deleteDialogPerson.id && firstNameKey(p.name) === firstNameKey(deleteDialogPerson.name))
+    : [];
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, name, phone }: { id: string; name: string; phone: string }) => {
@@ -76,16 +83,30 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   });
 
   const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await apiRequest(`/api/people/${id}`, "DELETE");
-    },
-    onSuccess: () => {
+    mutationFn: async (id: string): Promise<{ result: "deleted" | "archived" } | null> =>
+      apiRequest(`/api/people/${id}`, "DELETE"),
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
       setDeleteDialogPerson(null);
-      toast({ title: "Diner removed" });
+      toast({ title: data?.result === "archived" ? "Diner removed · past tabs unchanged" : "Diner removed" });
     },
-    onError: () => {
-      toast({ title: "Failed to remove diner", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Failed to remove diner", description: err?.message, variant: "destructive" });
+    },
+  });
+
+  const mergeMutation = useMutation({
+    mutationFn: async ({ fromId, intoId }: { fromId: string; intoId: string }) =>
+      apiRequest(`/api/people/${fromId}/merge`, "POST", { intoId }),
+    onSuccess: (_data, { intoId }) => {
+      // Merging rewrites past tabs, so refresh anything showing them.
+      queryClient.invalidateQueries({ queryKey: ["/api/people"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/receipts"] });
+      setDeleteDialogPerson(null);
+      toast({ title: `Merged into ${people.find(p => p.id === intoId)?.name ?? "the other diner"}` });
+    },
+    onError: (err: any) => {
+      toast({ title: "Couldn't merge diners", description: err?.message, variant: "destructive" });
     },
   });
 
@@ -337,11 +358,12 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
                       <div className="flex items-center gap-3">
                         <div className="flex-1 min-w-0">
                           <p className="font-medium truncate" data-testid={`text-diner-name-${person.id}`}>{person.name}</p>
-                          {person.phone ? (
-                            <p className="text-sm text-muted-foreground truncate" data-testid={`text-diner-phone-${person.id}`}>{person.phone}</p>
-                          ) : (
-                            <p className="text-sm text-muted-foreground/50 italic">No phone</p>
-                          )}
+                          <p className="text-sm text-muted-foreground truncate">
+                            {person.phone
+                              ? <span data-testid={`text-diner-phone-${person.id}`}>{person.phone}</span>
+                              : <span className="text-muted-foreground/50 italic">No phone</span>}
+                            <span className="text-muted-foreground/70" data-testid={`text-diner-history-${person.id}`}> · {describeHistory(person)}</span>
+                          </p>
                         </div>
                         <div className="flex gap-1 flex-shrink-0">
                           <Button size="icon" variant="ghost" onClick={() => startEdit(person)} data-testid={`button-edit-diner-${person.id}`} aria-label={`Edit ${person.name}`}>
@@ -364,17 +386,36 @@ function ManageDinersSheet({ open, onOpenChange }: { open: boolean; onOpenChange
       <AlertDialog open={!!deleteDialogPerson} onOpenChange={(v) => { if (!v) setDeleteDialogPerson(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove this diner?</AlertDialogTitle>
+            <AlertDialogTitle>Remove {deleteDialogPerson?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              "{deleteDialogPerson?.name}" will be removed from your saved diners. This won't affect past receipts they were already added to.
+              {deleteDialogPerson?.tabCount
+                ? `They're on ${deleteDialogPerson.tabCount} past tab${deleteDialogPerson.tabCount === 1 ? "" : "s"}, which won't change. They just won't appear in your diners anymore.`
+                : "They'll be removed from your saved diners."}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {mergeTargets.length > 0 && (
+            <div className="rounded-md border p-3 space-y-2" data-testid="container-merge-targets">
+              <p className="text-sm font-medium">Same person as…?</p>
+              <p className="text-xs text-muted-foreground">
+                Merging moves {deleteDialogPerson?.name}'s tabs onto the other entry, then removes this one.
+              </p>
+              {mergeTargets.map(target => (
+                <Button key={target.id} variant="outline" className="w-full justify-between h-auto py-2"
+                  disabled={mergeMutation.isPending || deleteMutation.isPending}
+                  onClick={() => deleteDialogPerson && mergeMutation.mutate({ fromId: deleteDialogPerson.id, intoId: target.id })}
+                  data-testid={`button-merge-into-${target.id}`}>
+                  <span className="truncate">Merge into {target.name}</span>
+                  <span className="text-xs text-muted-foreground flex-shrink-0 ml-2">{describeHistory(target)}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="button-cancel-delete-diner">Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => deleteDialogPerson && deleteMutation.mutate(deleteDialogPerson.id)}
               className="bg-destructive text-destructive-foreground"
-              disabled={deleteMutation.isPending}
+              disabled={deleteMutation.isPending || mergeMutation.isPending}
               data-testid="button-confirm-delete-diner"
             >
               {deleteMutation.isPending ? "Removing…" : "Remove"}

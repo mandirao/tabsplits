@@ -33,7 +33,7 @@ const suggestionCount = (onTabCount: number) => Math.min(12, Math.max(4, 13 - on
 
 const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
 
-function describeHistory(p: RankedPerson): string {
+export function describeHistory(p: RankedPerson): string {
   if (!p.tabCount) return "Not on a tab yet";
   const last = p.lastTabAt ? new Date(p.lastTabAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
   return `${p.tabCount} tab${p.tabCount === 1 ? "" : "s"}${last ? ` · last ${last}` : ""}`;

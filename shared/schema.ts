@@ -55,6 +55,9 @@ export const people = pgTable("people", {
   email: text("email"),
   venmoUsername: text("venmo_username"),
   isRegular: integer("is_regular").notNull().default(0),
+  // Set when removed from the diners list while still on past tabs: hidden
+  // from the list and suggestions, but kept so those tabs don't change.
+  archivedAt: timestamp("archived_at"),
 });
 
 export const receiptPeople = pgTable("receipt_people", {
@@ -76,7 +79,7 @@ export const numericStringSchema = z.string().regex(/^\d+(\.\d{1,2})?$/, "Must b
 export const insertUserSchema = createInsertSchema(users).omit({ id: true, createdAt: true });
 export const insertReceiptSchema = createInsertSchema(receipts).omit({ id: true });
 export const insertReceiptItemSchema = createInsertSchema(receiptItems).omit({ id: true });
-export const insertPersonSchema = createInsertSchema(people).omit({ id: true });
+export const insertPersonSchema = createInsertSchema(people).omit({ id: true, archivedAt: true });
 export const insertReceiptPersonSchema = createInsertSchema(receiptPeople).omit({ id: true });
 export const insertPaymentSchema = createInsertSchema(payments).omit({ id: true, createdAt: true });
 
