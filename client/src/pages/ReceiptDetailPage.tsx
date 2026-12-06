@@ -1088,41 +1088,45 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
 
   return (
     <div className="flex flex-col h-screen bg-background">
-      <header className="flex-shrink-0 px-4 pt-2 pb-3 border-b bg-card">
-        {/* Back is named for where it goes (Home is "Tab Splits"); the view toggle sits opposite */}
-        <div className="flex items-center justify-between gap-2 -ml-1.5">
+      <header className="flex-shrink-0 px-2 py-2 border-b bg-card">
+        <div className="flex items-center gap-1">
+          {/* Back home: the app mark, with a chevron so it reads as "back" */}
           <button
             onClick={() => setLocation("/")}
-            className="flex items-center gap-1 pl-0.5 pr-2 h-8 rounded-md text-sm font-medium text-muted-foreground hover-elevate active-elevate-2"
+            className="flex items-center h-9 pl-0.5 pr-1.5 rounded-md text-muted-foreground hover-elevate active-elevate-2 flex-shrink-0"
+            aria-label="Back to all tabs"
             data-testid="button-back"
           >
             <ChevronLeft className="h-4 w-4" />
-            <img src={logoUrl} alt="" className="h-4 w-4 rounded" />
-            Tab Splits
+            <img src={logoUrl} alt="" className="h-5 w-5 rounded-md" />
           </button>
-          <div className="flex items-center gap-1 flex-shrink-0 -mr-1.5">
+          <button
+            className="flex-1 min-w-0 flex items-center gap-1.5 px-1 text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => {
+              setNameInput(receipt.restaurantName || "");
+              setEditingName(true);
+            }}
+            data-testid="button-edit-name"
+          >
+            <h1 className="text-base font-bold leading-tight truncate">
+              <span className="font-normal text-muted-foreground">Split </span>
+              {receipt.restaurantName || "Receipt"}
+            </h1>
+            <Pencil className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+          </button>
+          <div className="flex items-center gap-0.5 flex-shrink-0">
             <ThemeToggle />
             {/* Pairs with "Edit tab" on the finished view: same tab, two modes */}
-            <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setLocation(`/receipt/${receiptId}/view`)}
-              data-testid="button-view-summary">
-              <Eye className="h-3.5 w-3.5" /> View tab
-            </Button>
+            <button
+              onClick={() => setLocation(`/receipt/${receiptId}/view`)}
+              className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-md hover-elevate active-elevate-2"
+              data-testid="button-view-summary"
+            >
+              <Eye className="h-4 w-4" />
+              <span className="text-[9px] text-muted-foreground leading-none whitespace-nowrap">View tab</span>
+            </button>
           </div>
         </div>
-        <button
-          className="mt-1 max-w-full flex items-center gap-1.5 text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group"
-          onClick={() => {
-            setNameInput(receipt.restaurantName || "");
-            setEditingName(true);
-          }}
-          data-testid="button-edit-name"
-        >
-          <h1 className="text-xl font-bold leading-tight truncate">
-            <span className="font-normal text-muted-foreground">Split </span>
-            {receipt.restaurantName || "Receipt"}
-          </h1>
-          <Pencil className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-        </button>
       </header>
 
       {/* Validation Warning Banner */}
