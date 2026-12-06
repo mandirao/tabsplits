@@ -1,5 +1,6 @@
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Receipt } from "lucide-react";
 import { CATEGORY_PICKER_OPTIONS } from "@/lib/categories";
 
 export interface ItemFieldsValue {
@@ -14,9 +15,11 @@ interface ItemEditFieldsProps {
   onChange: (value: ItemFieldsValue) => void;
   idPrefix: string;
   categoryTestidPrefix: string;
+  /** When given, offers to turn this line into a bill-wide fee (split like tax). */
+  onMakeFee?: () => void;
 }
 
-export default function ItemEditFields({ value, onChange, idPrefix, categoryTestidPrefix }: ItemEditFieldsProps) {
+export default function ItemEditFields({ value, onChange, idPrefix, categoryTestidPrefix, onMakeFee }: ItemEditFieldsProps) {
   return (
     <div className="space-y-4">
       <div className="space-y-2">
@@ -77,6 +80,20 @@ export default function ItemEditFields({ value, onChange, idPrefix, categoryTest
           })}
         </div>
       </div>
+      {onMakeFee && (
+        <button
+          type="button"
+          onClick={onMakeFee}
+          className="w-full flex items-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-left hover-elevate active-elevate-2"
+          data-testid={`button-${idPrefix}-make-fee`}
+        >
+          <Receipt className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+          <span className="flex-1 min-w-0">
+            <span className="block text-sm font-medium">This is a fee, not an item</span>
+            <span className="block text-xs text-muted-foreground">e.g. a district or kitchen fee. It'll be split like tax instead of assigned.</span>
+          </span>
+        </button>
+      )}
     </div>
   );
 }

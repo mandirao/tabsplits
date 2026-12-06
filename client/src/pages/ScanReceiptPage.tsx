@@ -27,6 +27,8 @@ export default function ScanReceiptPage() {
       tax: number; 
       tip: number; 
       total: number;
+      fees?: number;
+      feeLabel?: string | null;
       items: Array<{ name: string; quantity: number; price: number }>;
     }) => {
       const receipt: any = await apiRequest("/api/receipts", "POST", {
@@ -34,7 +36,9 @@ export default function ScanReceiptPage() {
         subtotal: data.subtotal.toFixed(2),
         tax: data.tax.toFixed(2),
         tip: data.tip.toFixed(2),
-        total: data.total.toFixed(2)
+        total: data.total.toFixed(2),
+        fees: (data.fees || 0).toFixed(2),
+        feeLabel: data.feeLabel ?? null,
       });
       
       for (const item of data.items) {
@@ -149,7 +153,7 @@ export default function ScanReceiptPage() {
       const itemsSubtotal = response.items.reduce((sum: number, item: any) =>
         sum + item.price, 0
       );
-      const expectedTotal = response.subtotal + response.tax + response.tip;
+      const expectedTotal = response.subtotal + (response.fees || 0) + response.tax + response.tip;
       const subtotalDiff = Math.abs(itemsSubtotal - response.subtotal);
       const totalDiff = Math.abs(expectedTotal - response.total);
 
@@ -172,7 +176,9 @@ export default function ScanReceiptPage() {
         subtotal: response.subtotal,
         tax: response.tax,
         tip: response.tip,
-        total: response.total
+        total: response.total,
+        fees: response.fees,
+        feeLabel: response.feeLabel,
       });
 
       // Always save the rotated image for reference

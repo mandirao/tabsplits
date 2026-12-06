@@ -57,10 +57,12 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
   const subtotal = parseFloat(receipt.subtotal) || 0;
   const tax = parseFloat(receipt.tax) || 0;
   const tip = parseFloat(receipt.tip) || 0;
-  const total = subtotal + tax + tip;
+  const fees = parseFloat(receipt.fees ?? "0") || 0;
+  const feeLabel = receipt.feeLabel ?? null;
+  const total = subtotal + fees + tax + tip;
   const tipPercent = getTipPercent(tip, subtotal);
 
-  const personTotals = getPersonTotals(items, { subtotal, tax, tip });
+  const personTotals = getPersonTotals(items, { subtotal, tax, tip, fees });
 
   const payer = receipt.paidById ? people.find(p => p.id === receipt.paidById) : null;
   const payerVenmo = payer?.venmoUsername || null;
@@ -140,6 +142,8 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
               <div className="border-t mx-0 px-4 pt-3 pb-4 space-y-2 mt-1">
                 <ReceiptSummaryTotalsRows
                   subtotal={myTotals.subtotal}
+                  fees={myTotals.fees}
+                  feeLabel={feeLabel}
                   tax={myTotals.tax}
                   tip={myTotals.tip}
                   tipPercent={tipPercent}
@@ -166,6 +170,8 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
             <CardContent className="pt-4 space-y-2">
               <ReceiptSummaryTotalsRows
                 subtotal={subtotal}
+                fees={fees}
+                feeLabel={feeLabel}
                 tax={tax}
                 tip={tip}
                 tipPercent={tipPercent}

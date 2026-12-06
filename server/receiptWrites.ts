@@ -17,6 +17,8 @@ export const replaceReceiptContentsSchema = z.object({
     tax: numericStringSchema.optional(),
     tip: numericStringSchema.optional(),
     total: numericStringSchema.optional(),
+    fees: numericStringSchema.optional(),
+    feeLabel: z.string().trim().max(200).nullable().optional(),
   }).strict(),
   items: z.array(z.object({
     name: z.string().trim().min(1).max(200),
