@@ -5,7 +5,8 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { ReceiptItem } from "@shared/schema";
 import { getPersonTotals, getTipPercent } from "@shared/splitMath";
-import { ChevronRight, ArrowRight, AlertTriangle } from "lucide-react";
+import { ChevronRight, ArrowRight, AlertTriangle, ArrowLeft, Eye } from "lucide-react";
+import { useLocation } from "wouter";
 import logoUrl from "@assets/icon-1024_1775014486817.png";
 import { getDisplayNames } from "@/lib/personDisplay";
 import { firstNameOnly, getPeopleWithColors } from "@/lib/receiptSummary";
@@ -44,7 +45,36 @@ interface SharedReceiptPayload {
   status?: { itemsMatchSubtotal: boolean; allItemsAssigned: boolean };
 }
 
+/**
+ * The organizer can open their own share link with ?preview=<receiptId> to see
+ * exactly what diners see; a banner marks it as a preview and links back.
+ */
 export default function SharedReceiptPage({ params }: { params: { token: string } }) {
+  const previewOf = new URLSearchParams(window.location.search).get("preview");
+  if (!previewOf) return <SharedReceiptView params={params} />;
+  return (
+    <>
+      <DinerPreviewBanner receiptId={previewOf} />
+      <SharedReceiptView params={params} />
+    </>
+  );
+}
+
+function DinerPreviewBanner({ receiptId }: { receiptId: string }) {
+  const [, setLocation] = useLocation();
+  return (
+    <div className="flex items-center gap-2 px-4 py-2 text-xs bg-primary/15 border-b" data-testid="banner-diner-preview">
+      <Eye className="h-3.5 w-3.5 flex-shrink-0" />
+      <span className="flex-1 min-w-0">Preview: this is what your diners see</span>
+      <button type="button" onClick={() => setLocation(`/receipt/${encodeURIComponent(receiptId)}/summary`)}
+        className="flex items-center gap-1 font-medium text-link flex-shrink-0" data-testid="button-exit-diner-preview">
+        <ArrowLeft className="h-3 w-3" /> Back
+      </button>
+    </div>
+  );
+}
+
+function SharedReceiptView({ params }: { params: { token: string } }) {
   const shareToken = params?.token || window.location.pathname.split('/').pop();
 
   const [isVerified, setIsVerified] = useState(false);
@@ -189,17 +219,16 @@ export default function SharedReceiptPage({ params }: { params: { token: string 
       {/* Header */}
       <header className="p-4 border-b bg-card sticky top-0 z-50">
         <div className="flex items-center justify-between gap-2">
-          <div className="w-10 shrink-0" />
+          <div className="w-9 shrink-0" />
           <div className="text-center flex-1 min-w-0">
-            <h1 className="text-xl font-bold truncate">{receipt.restaurantName || "Receipt"}</h1>
+            <h1 className="text-xl font-bold leading-tight line-clamp-2 break-words">{receipt.restaurantName || "Receipt"}</h1>
             <div className="flex items-center justify-center gap-1 mt-0.5">
               <img src={logoUrl} alt="Tab Splits" className="h-4 w-4 rounded-md" />
               <span className="text-xs font-semibold tracking-wide text-primary">Tab Splits</span>
             </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="shrink-0">
             <ThemeToggle />
-            <ReceiptPhotoDialog imageUrl={receipt.imageUrl} />
           </div>
         </div>
       </header>
@@ -229,10 +258,11 @@ export default function SharedReceiptPage({ params }: { params: { token: string 
 
         {/* Items card — totals appended at bottom for person tabs */}
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader className="px-4 pb-2 flex-row items-center justify-between space-y-0 gap-2">
             <h2 className="font-semibold text-base">
               {isAllTab ? "Items" : `${firstNameOnly(getPersonById(selectedTab)?.name ?? "")}'s Items`}
             </h2>
+            <ReceiptPhotoDialog imageUrl={receipt.imageUrl} />
           </CardHeader>
           <CardContent className="p-0">
             <div className="px-4">

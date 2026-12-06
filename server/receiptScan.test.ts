@@ -108,11 +108,20 @@ test("a leading count matching the quantity is stripped from the name", () => {
   const out = normalizeScanResult({ subtotal: 198.9, tax: 20.09, tip: 42.9, total: 261.89, items });
   assert.deepEqual(
     out.items.filter((i: any) => i.quantity > 1).map((i: any) => i.name),
-    ["HOUSE MARGARITA", "Local Lager", "Spritz"],
+    ["House Margarita", "Local Lager", "Spritz"],
   );
 });
 
 test("a number that's part of the dish name is kept", () => {
   const out = normalizeScanResult({ subtotal: 12, tax: 0, tip: 0, total: 12, items: [{ name: "7 Layer Dip", quantity: 1, price: 12 }] });
   assert.equal(out.items[0].name, "7 Layer Dip");
+});
+
+test("all-caps item and restaurant names come back in Title Case", () => {
+  const out = normalizeScanResult({ restaurantName: "RIPTIDE TAPROOM", subtotal: 30, tax: 0, tip: 0, total: 30, items: [
+    { name: "RIPTIDE", quantity: 1, price: 14 },
+    { name: "Snack Plate", quantity: 1, price: 16 },
+  ] });
+  assert.deepEqual(out.items.map((i: any) => i.name), ["Riptide", "Snack Plate"]);
+  assert.equal(out.restaurantName, "Riptide Taproom");
 });

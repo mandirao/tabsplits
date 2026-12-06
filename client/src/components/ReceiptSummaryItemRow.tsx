@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import type { ReceiptItem } from "@shared/schema";
 import { getItemLineTotal, getItemTotalShares, getPersonItemShare } from "@shared/splitMath";
 import { gcd } from "@/lib/receiptSummary";
@@ -43,10 +42,11 @@ export default function ReceiptSummaryItemRow({
       className={`flex items-center gap-2 py-2 ${!isAssigned ? 'opacity-60' : ''}`}
       data-testid={`item-row-${item.id}`}
     >
+      {/* Plain text, no box: its first character sits on the same left edge as the heading and every item name */}
       {effBadge && (
-        <Badge variant="outline" className="text-xs px-1.5 shrink-0">
+        <span className="text-xs font-semibold text-muted-foreground tabular-nums shrink-0" data-testid={`text-item-qty-${item.id}`}>
           {effBadge}
-        </Badge>
+        </span>
       )}
       <span className="flex-1 min-w-0 font-medium text-sm truncate">{item.name}</span>
       <span className="text-sm text-muted-foreground tabular-nums shrink-0">${displayPrice.toFixed(2)}</span>

@@ -12,12 +12,18 @@ import ReceiptSummaryItemRow from "@/components/ReceiptSummaryItemRow";
 import ReceiptSummaryTabRow from "@/components/ReceiptSummaryTabRow";
 import ReceiptSummaryTotalsRows from "@/components/ReceiptSummaryTotalsRows";
 import ReceiptPhotoDialog from "@/components/ReceiptPhotoDialog";
+import { Eye, Loader2, Pencil } from "lucide-react";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import logoUrl from "@assets/icon-1024_1775014486817.png";
 import VenmoPayButton from "@/components/VenmoPayButton";
 
 export default function OrganizerViewPage({ params }: { params: { id: string } }) {
   const receiptId = params?.id || window.location.pathname.split('/')[2];
   const [, setLocation] = useLocation();
   const [selectedTab, setSelectedTab] = useState<string>("all");
+  const { toast } = useToast();
+  const [openingPreview, setOpeningPreview] = useState(false);
 
   const { data: receipt, isLoading: receiptLoading } = useQuery<Receipt>({
     queryKey: ["/api/receipts", receiptId],
@@ -64,6 +70,20 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
 
   const personTotals = getPersonTotals(items, { subtotal, tax, tip, fees });
 
+  // Opens the real diner page (the share link) with a preview banner. Makes the
+  // share link if there isn't one yet; it isn't sent to anyone until you share it.
+  const openDinerPreview = async () => {
+    setOpeningPreview(true);
+    try {
+      const token = receipt.shareToken
+        ?? (await apiRequest(`/api/receipts/${receiptId}/generate-share-token`, "POST", {})).shareToken;
+      setLocation(`/share/${token}?preview=${encodeURIComponent(receiptId)}`);
+    } catch (err: any) {
+      toast({ title: "Couldn't open the diner preview", description: err?.message, variant: "destructive" });
+      setOpeningPreview(false);
+    }
+  };
+
   const payer = receipt.paidById ? people.find(p => p.id === receipt.paidById) : null;
   const payerVenmo = payer?.venmoUsername || null;
 
@@ -82,22 +102,18 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
     <div className="min-h-screen bg-background flex flex-col">
       {/* Header */}
       <header className="p-4 border-b bg-card sticky top-0 z-50">
+        {/* Same header diners see: name gets the width; a spacer balances the theme toggle */}
         <div className="flex items-center justify-between gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setLocation(`/receipt/${receiptId}`)}
-            data-testid="button-back"
-          >
-            Edit tab
-          </Button>
+          <div className="w-9 shrink-0" />
           <div className="text-center flex-1 min-w-0">
-            <h1 className="text-xl font-bold truncate">{receipt.restaurantName || "Receipt"}</h1>
-            <p className="text-sm text-muted-foreground">Summary</p>
+            <h1 className="text-xl font-bold leading-tight line-clamp-2 break-words">{receipt.restaurantName || "Receipt"}</h1>
+            <div className="flex items-center justify-center gap-1 mt-0.5">
+              <img src={logoUrl} alt="Tab Splits" className="h-4 w-4 rounded-md" />
+              <span className="text-xs font-semibold tracking-wide text-primary">Tab Splits</span>
+            </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="shrink-0">
             <ThemeToggle />
-            <ReceiptPhotoDialog imageUrl={receipt.imageUrl} />
           </div>
         </div>
       </header>
@@ -113,10 +129,11 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
 
         {/* Items card — totals appended at bottom for person tabs */}
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader className="px-4 pb-2 flex-row items-center justify-between space-y-0 gap-2">
             <h2 className="font-semibold text-base">
               {isAllTab ? "Items" : `${firstNameOnly(selectedPerson?.name ?? "")}'s Items`}
             </h2>
+            <ReceiptPhotoDialog imageUrl={receipt.imageUrl} />
           </CardHeader>
 
           <CardContent className="p-0">
@@ -223,6 +240,16 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
           </Card>
         )}
       </main>
+
+      {/* Admin only: back to editing, as the page's main action */}
+      <div className="fixed bottom-0 left-0 right-0 p-4 bg-background border-t flex gap-2">
+        <Button variant="outline" className="h-12" onClick={openDinerPreview} disabled={openingPreview} data-testid="button-preview-diner-view">
+          {openingPreview ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Eye className="h-4 w-4 mr-2" /> Diner view</>}
+        </Button>
+        <Button className="flex-1 h-12" onClick={() => setLocation(`/receipt/${receiptId}`)} data-testid="button-back">
+          <Pencil className="h-4 w-4 mr-2" /> Edit tab
+        </Button>
+      </div>
     </div>
   );
 }
