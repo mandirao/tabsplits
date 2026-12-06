@@ -66,3 +66,28 @@ export async function deleteReceiptCascade(database: Database, receiptId: string
     await tx.delete(receipts).where(eq(receipts.id, receiptId));
   });
 }
+
+/**
+ * Takes a diner off a receipt, all-or-nothing. Items only they had go back to
+ * unassigned (the review step's bill check flags them); items they shared stay
+ * with the others, split among whoever is left. If they were marked as the
+ * payer, that is cleared, and any payments of theirs on this receipt go too.
+ */
+export async function removeDinerFromReceipt(database: Database, receiptId: string, personId: string): Promise<void> {
+  await database.transaction(async tx => {
+    const items = await tx.select().from(receiptItems).where(eq(receiptItems.receiptId, receiptId));
+    for (const item of items) {
+      const assignedTo = (item.assignedTo as string[] | null) ?? [];
+      const qtys = (item.assignedQuantities as Record<string, number> | null) ?? {};
+      if (!assignedTo.includes(personId) && !(personId in qtys)) continue;
+      const { [personId]: _removed, ...remainingQtys } = qtys;
+      await tx.update(receiptItems)
+        .set({ assignedTo: assignedTo.filter(id => id !== personId), assignedQuantities: remainingQtys })
+        .where(eq(receiptItems.id, item.id));
+    }
+    await tx.update(receipts).set({ paidById: null })
+      .where(and(eq(receipts.id, receiptId), eq(receipts.paidById, personId)));
+    await tx.delete(payments).where(and(eq(payments.receiptId, receiptId), eq(payments.personId, personId)));
+    await tx.delete(receiptPeople).where(and(eq(receiptPeople.receiptId, receiptId), eq(receiptPeople.personId, personId)));
+  });
+}

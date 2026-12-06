@@ -19,7 +19,7 @@ import {
 } from "../shared/schema";
 import { getPersonTotals } from "../shared/splitMath";
 import { rankDiners, type TabHistory } from "../shared/dinerRanking";
-import { deleteReceiptCascade, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
+import { deleteReceiptCascade, removeDinerFromReceipt, replaceReceiptContents, type ReplaceReceiptContents } from "./receiptWrites";
 import { db } from "./db";
 import { eq, and, isNull, or, desc, sql } from "drizzle-orm";
 
@@ -275,27 +275,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async removePersonFromReceipt(receiptId: string, personId: string): Promise<void> {
-    const items = await db
-      .select()
-      .from(receiptItems)
-      .where(eq(receiptItems.receiptId, receiptId));
-    
-    const hasAssignedItems = items.some(item => 
-      (item.assignedTo as string[] || []).includes(personId)
-    );
-    
-    if (hasAssignedItems) {
-      throw new Error("Cannot remove person who has items assigned on this receipt");
-    }
-    
-    await db
-      .delete(receiptPeople)
-      .where(
-        and(
-          eq(receiptPeople.receiptId, receiptId),
-          eq(receiptPeople.personId, personId)
-        )
-      );
+    await removeDinerFromReceipt(db, receiptId, personId);
   }
 
   async getReceiptPeople(receiptId: string): Promise<Person[]> {

@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import * as schema from "../shared/schema";
 import { receipts, receiptItems, receiptPeople, payments, people, users } from "../shared/schema";
-import { deleteReceiptCascade, replaceReceiptContents, replaceReceiptContentsSchema } from "./receiptWrites";
+import { deleteReceiptCascade, removeDinerFromReceipt, replaceReceiptContents, replaceReceiptContentsSchema } from "./receiptWrites";
 
 // In-memory Postgres (WASM) — never touches the hosted database.
 const client = new PGlite();
@@ -145,4 +145,30 @@ test("receipt deletion is all-or-nothing", async () => {
   assert.equal((await db.select().from(payments).where(eq(payments.receiptId, receiptId))).length, 1);
   assert.equal((await db.select().from(receiptPeople).where(eq(receiptPeople.receiptId, receiptId))).length, 1);
   await client.exec(`DROP TABLE blocker;`);
+});
+
+test("removing a diner unassigns their items and keeps shared items with the others", async () => {
+  const [{ id: friendId }] = await db.insert(people).values({ userId: ownerId, name: "Friend" }).returning();
+  await db.insert(receiptPeople).values({ receiptId, personId: friendId });
+  await db.insert(receiptItems).values({
+    receiptId, name: "Nachos", quantity: 2, price: "12.00",
+    assignedTo: [personId, friendId], assignedQuantities: { [personId]: 1, [friendId]: 1 },
+  });
+  await db.update(receipts).set({ paidById: personId }).where(eq(receipts.id, receiptId));
+
+  await removeDinerFromReceipt(db, receiptId, personId);
+
+  const items = await db.select().from(receiptItems).where(eq(receiptItems.receiptId, receiptId));
+  const byName = Object.fromEntries(items.map(i => [i.name, i]));
+  assert.deepEqual(byName.Tacos.assignedTo, []);
+  assert.deepEqual(byName.Burrito.assignedTo, []);
+  assert.deepEqual(byName.Nachos.assignedTo, [friendId]);
+  assert.deepEqual(byName.Nachos.assignedQuantities, { [friendId]: 1 });
+  const onTab = await db.select().from(receiptPeople).where(eq(receiptPeople.receiptId, receiptId));
+  assert.deepEqual(onTab.map(r => r.personId), [friendId]);
+  const [receipt] = await db.select().from(receipts).where(eq(receipts.id, receiptId));
+  assert.equal(receipt.paidById, null);
+  assert.equal((await db.select().from(payments).where(eq(payments.receiptId, receiptId))).length, 0);
+  // The saved diner themselves is kept, just not on this tab.
+  assert.equal((await db.select().from(people).where(eq(people.id, personId))).length, 1);
 });
