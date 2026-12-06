@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import * as schema from "../shared/schema";
 import { receipts, receiptItems, receiptPeople, payments, people, users } from "../shared/schema";
-import { deleteReceiptCascade, mergeDiners, removeDinerFromReceipt, removeSavedDiner, replaceReceiptContents, replaceReceiptContentsSchema } from "./receiptWrites";
+import { deleteReceiptCascade, mergeDiners, resolveSelfPerson, removeDinerFromReceipt, removeSavedDiner, replaceReceiptContents, replaceReceiptContentsSchema } from "./receiptWrites";
 import { getPersonTotals } from "../shared/splitMath";
 
 // In-memory Postgres (WASM) — never touches the hosted database.
@@ -15,7 +15,7 @@ const db = drizzle(client, { schema });
 const DDL = `
   CREATE TABLE users (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE,
     password_hash text NOT NULL, name text NOT NULL, created_at timestamp NOT NULL DEFAULT now(),
-    reset_token varchar, reset_token_expiry timestamp);
+    reset_token varchar, reset_token_expiry timestamp, self_person_id varchar);
   CREATE TABLE receipts (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), user_id varchar REFERENCES users(id),
     restaurant_name text, date timestamp NOT NULL DEFAULT now(), subtotal numeric(10,2) NOT NULL,
     tax numeric(10,2) NOT NULL, tip numeric(10,2) NOT NULL, total numeric(10,2) NOT NULL, image_url text,
@@ -228,4 +228,28 @@ test("merging is limited to the user's own diners", async () => {
   const [{ id: strangerId }] = await db.insert(people).values({ userId: otherUserId, name: "Stranger" }).returning();
   await assert.rejects(mergeDiners(db, ownerId, strangerId, personId), /not found/);
   await assert.rejects(mergeDiners(db, ownerId, personId, personId), /themselves/);
+});
+
+test("your own diner: linked once by name, then kept through renames", async () => {
+  const [mine] = await db.insert(people).values({ userId: ownerId, name: "owner " }).returning();
+  const first = await resolveSelfPerson(db, ownerId);
+  assert.equal(first.id, mine.id);
+  await db.update(people).set({ name: "Owner O'Brien" }).where(eq(people.id, mine.id));
+  assert.equal((await resolveSelfPerson(db, ownerId)).id, mine.id);
+});
+
+test("your own diner is created when there's no match, and restored if archived", async () => {
+  const created = await resolveSelfPerson(db, otherUserId);
+  assert.equal(created.name, "Other");
+  assert.equal(created.userId, otherUserId);
+  await db.update(people).set({ archivedAt: new Date() }).where(eq(people.id, created.id));
+  const again = await resolveSelfPerson(db, otherUserId);
+  assert.equal(again.id, created.id);
+  assert.equal(again.archivedAt, null);
+});
+
+test("merging away your own diner moves the account's link", async () => {
+  const self = await resolveSelfPerson(db, ownerId);
+  await mergeDiners(db, ownerId, self.id, personId);
+  assert.equal((await resolveSelfPerson(db, ownerId)).id, personId);
 });

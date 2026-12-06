@@ -11,6 +11,9 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   resetToken: varchar("reset_token"),
   resetTokenExpiry: timestamp("reset_token_expiry"),
+  // The account holder's own diner record: added to their tabs and pre-selected
+  // as payer. Linked once, so renaming that diner doesn't break the link.
+  selfPersonId: varchar("self_person_id"),
 });
 
 export const receipts = pgTable("receipts", {

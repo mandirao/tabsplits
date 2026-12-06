@@ -52,7 +52,7 @@ import { CAT_LABELS, CAT_LABELS_SHORT, CATEGORY_ORDER, getInitials, PERSON_COLOR
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
 import { useToast } from "@/hooks/use-toast";
 import ShareTabPanel from "@/components/ShareTabPanel";
-import { useAuth } from "@/hooks/useAuth";
+import { useSelfPerson } from "@/hooks/useSelfPerson";
 
 interface PersonWithColor extends Person {
   color: string;
@@ -417,7 +417,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [bulkAssignSheetOpen, setBulkAssignSheetOpen] = useState(false);
   const [bulkSelectedPeople, setBulkSelectedPeople] = useState<string[]>([]);
   const [bulkAssignedQuantities, setBulkAssignedQuantities] = useState<Record<string, number>>({});
-  const { user: authUser } = useAuth();
+  const selfPerson = useSelfPerson();
   const [wizardOpen, setWizardOpen] = useState(false);
   // This page scrolls inside <main>, not the window, so resets happen here.
   const mainRef = useRef<HTMLElement>(null);
@@ -938,10 +938,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   };
 
   const getPersonById = (id: string) => peopleWithColors.find(p => p.id === id);
-  // The signed-in organizer, matched by name as the wizard does: never texted their own share.
-  const selfPersonId = authUser
-    ? peopleWithColors.find(p => p.name.trim().toLowerCase() === authUser.name.trim().toLowerCase())?.id ?? null
-    : null;
+  // The signed-in organizer's linked diner record: never texted their own share.
+  const selfPersonId = selfPerson?.id ?? null;
   const getInitialsForPerson = (personId: string) => {
     const person = getPersonById(personId);
     if (!person) return "";

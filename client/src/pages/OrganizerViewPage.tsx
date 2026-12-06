@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useAuth } from "@/hooks/useAuth";
+import { useSelfPerson } from "@/hooks/useSelfPerson";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { Receipt, ReceiptItem, Person, Payment } from "@shared/schema";
@@ -26,7 +26,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
   const [selectedTab, setSelectedTab] = useState<string>("all");
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const selfPerson = useSelfPerson();
   const [openingPreview, setOpeningPreview] = useState(false);
   const [savingPaidBack, setSavingPaidBack] = useState<Set<string>>(new Set());
 
@@ -118,7 +118,7 @@ export default function OrganizerViewPage({ params }: { params: { id: string } }
   const displayNames = getDisplayNames(peopleInTabs);
 
   // Who owes the payer, and who has settled up.
-  const payerIsYou = !!payer && !!user && payer.name.trim().toLowerCase() === user.name.trim().toLowerCase();
+  const payerIsYou = !!payer && payer.id === selfPerson?.id;
   const payerWho = payerIsYou ? "you" : payer ? firstNameOnly(payer.name) : "";
   const owing = payer ? peopleInTabs.filter(p => p.id !== payer.id && (personTotals.get(p.id)?.total ?? 0) > 0) : [];
   const isPaidBack = (id: string) => !!people.find(p => p.id === id)?.paidBackAt;

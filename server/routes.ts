@@ -573,6 +573,15 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     }
   });
 
+  // Your own diner record: the app adds it to your tabs and makes it the payer.
+  app.get("/api/me/person", requireAuth, async (req, res) => {
+    try {
+      res.json(await storage.getSelfPerson(req.session.userId!));
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
   app.get("/api/people", requireAuth, async (req, res) => {
     try {
       const allPeople = await storage.getAllPeople(req.session.userId!);
