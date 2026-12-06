@@ -451,6 +451,10 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!canAttachImageUrl(validatedData.imageUrl, req.session.userId!, owned.imageUrl)) {
         return res.status(400).json({ message: "Invalid receipt image" });
       }
+      // Wizard progress only moves forward, and the first finish is the one kept.
+      if (validatedData.wizardStep != null && validatedData.wizardStep <= (owned.wizardStep ?? -1)) delete validatedData.wizardStep;
+      if (validatedData.wizardCompletedAt && owned.wizardCompletedAt) delete validatedData.wizardCompletedAt;
+      if (Object.keys(validatedData).length === 0) return res.json(owned);
       const receipt = await storage.updateReceipt(req.params.id, validatedData);
       res.json(receipt);
     } catch (error: any) {

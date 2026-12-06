@@ -104,6 +104,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [diningFormat, setDiningFormat] = useState<DiningFormat | null>(null);
   const autoAssignApplied = useRef(false);
   const hasInitializedFromReceipt = useRef(false);
+  const LAST_STEP = STEP_PILLS.length - 1;
   const selfAddedRef = useRef(false);
 
   // Step 0 scan state
@@ -243,6 +244,15 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   useEffect(() => {
     if (!open || !receipt || hasInitializedFromReceipt.current) return;
     hasInitializedFromReceipt.current = true;
+    // Reopened on an existing receipt: resume at the furthest step reached, with
+    // every pill up to it marked done and clickable. Once finished, that's Share.
+    if (initialReceiptId) {
+      const furthest = receipt.wizardCompletedAt ? LAST_STEP : Math.min(receipt.wizardStep ?? 1, LAST_STEP);
+      if (furthest > 1) {
+        setStep(furthest);
+        setFurthestStep(furthest);
+      }
+    }
     if (receipt.diningFormat) {
       setDiningFormat(receipt.diningFormat as DiningFormat);
     }
@@ -253,6 +263,15 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       if (payer?.venmoUsername) setVenmoInput(payer.venmoUsername);
     }
   }, [open, receipt, receiptPeople, allPeople]);
+
+  // Save the furthest step reached on the receipt, so the wizard can resume there.
+  useEffect(() => {
+    if (!receiptId || !receipt || furthestStep <= (receipt.wizardStep ?? 0)) return;
+    apiRequest(`/api/receipts/${receiptId}`, "PATCH", { wizardStep: furthestStep })
+      .then(() => queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId], exact: true }))
+      .catch(() => { /* progress is a convenience; never interrupt the wizard over it */ });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [furthestStep, receiptId, receipt?.wizardStep]);
 
   // Tip: init from receipt when it loads (Step 5)
   useEffect(() => {
@@ -810,7 +829,17 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       }
       if (!billOk) { setBillWarningOpen(true); return; }
     }
-    if (step === 8) { onClose(receiptId ?? undefined, true); return; }
+    if (step === LAST_STEP) {
+      // First full run-through: the receipt page's main action becomes "Share with diners".
+      if (receiptId && !receipt?.wizardCompletedAt) {
+        try {
+          await apiRequest(`/api/receipts/${receiptId}`, "PATCH", { wizardCompletedAt: new Date().toISOString() });
+          await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId], exact: true });
+        } catch { /* still let them out; it'll be marked next time they finish */ }
+      }
+      onClose(receiptId ?? undefined, true);
+      return;
+    }
     goToStep(step + 1);
   };
 

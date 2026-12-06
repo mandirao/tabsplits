@@ -31,6 +31,10 @@ export const receipts = pgTable("receipts", {
   shareToken: varchar("share_token").unique(),
   paidById: varchar("paid_by_id"),
   diningFormat: text("dining_format"),
+  // Guided wizard progress: the furthest step reached (pills up to it stay
+  // clickable, and reopening resumes there) and when it was first finished.
+  wizardStep: integer("wizard_step"),
+  wizardCompletedAt: timestamp("wizard_completed_at"),
 });
 
 export const receiptItems = pgTable("receipt_items", {
@@ -105,6 +109,8 @@ export const updateReceiptSchema = z.object({
   imageUrl: z.string().optional(),
   paidById: z.string().nullable().optional(),
   diningFormat: z.enum(["family", "courses", "mixed"]).nullable().optional(),
+  wizardStep: z.number().int().min(0).max(8).optional(),
+  wizardCompletedAt: z.coerce.date().optional(),
 }).strict();
 
 export const updateReceiptItemSchema = z.object({
