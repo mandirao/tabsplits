@@ -76,6 +76,8 @@ export function getPersonItemShare(item: SplittableItem, personId: string): numb
 
 export interface PersonTotals {
   subtotal: number;
+  /** This person's share of restaurant fees (e.g. a "District Improvement Fee"), split like tax. */
+  fees: number;
   tax: number;
   tip: number;
   total: number;
@@ -123,7 +125,7 @@ export function allocateCents(totalCents: number, weights: Map<string, number>):
  */
 export function getPersonTotals(
   items: SplittableItem[],
-  receiptTotals: { subtotal: number; tax: number; tip: number }
+  receiptTotals: { subtotal: number; tax: number; tip: number; fees?: number }
 ): Map<string, PersonTotals> {
   const exactSubtotals = new Map<string, number>();
   let assignedCents = 0;
@@ -140,15 +142,20 @@ export function getPersonTotals(
   const receiptSubtotalCents = toCents(receiptTotals.subtotal);
   const proportionAssigned = receiptSubtotalCents > 0 ? assignedCents / receiptSubtotalCents : 0;
   const subtotalCents = allocateCents(assignedCents, exactSubtotals);
+  const feeCents = allocateCents(Math.round(toCents(receiptTotals.fees ?? 0) * proportionAssigned), exactSubtotals);
   const taxCents = allocateCents(Math.round(toCents(receiptTotals.tax) * proportionAssigned), exactSubtotals);
   const tipCents = allocateCents(Math.round(toCents(receiptTotals.tip) * proportionAssigned), exactSubtotals);
 
   const personTotals = new Map<string, PersonTotals>();
   exactSubtotals.forEach((_, personId) => {
     const sub = subtotalCents.get(personId)!;
+    const fee = feeCents.get(personId)!;
     const tax = taxCents.get(personId)!;
     const tip = tipCents.get(personId)!;
-    personTotals.set(personId, { subtotal: sub / 100, tax: tax / 100, tip: tip / 100, total: (sub + tax + tip) / 100 });
+    personTotals.set(personId, {
+      subtotal: sub / 100, fees: fee / 100, tax: tax / 100, tip: tip / 100,
+      total: (sub + fee + tax + tip) / 100,
+    });
   });
   return personTotals;
 }
@@ -196,6 +203,8 @@ export function describeSubtotalMismatch(items: Pick<SplittableItem, "price">[],
 export interface BillCheckInput {
   subtotal: number;
   tax: number;
+  /** Restaurant fees charged on top of the subtotal (0 / undefined if none). */
+  fees?: number;
   /** The tip the organizer chose. */
   tip: number;
   /** Gratuity the restaurant already charged, as read from the receipt (0 / undefined if none). */
@@ -213,7 +222,7 @@ export type BillProblem =
 export interface BillCheck {
   /** What diners will actually be asked to pay, summed. */
   chargedTotal: number;
-  /** What the organizer is out of pocket: subtotal + tax + chosen tip, and never less than the printed total. */
+  /** What the organizer is out of pocket: subtotal + fees + tax + chosen tip, and never less than the printed total. */
   billTotal: number;
   /** billTotal - chargedTotal (positive = the organizer is left covering it). */
   shortfall: number;
@@ -234,7 +243,8 @@ export function checkBill(
 ): BillCheck {
   const totals = getPersonTotals(items, input);
   const chargedCents = [...totals.values()].reduce((s, t) => s + toCents(t.total), 0);
-  const computedBillCents = toCents(input.subtotal) + toCents(input.tax) + toCents(input.tip);
+  const feeCents = toCents(input.fees ?? 0);
+  const computedBillCents = toCents(input.subtotal) + feeCents + toCents(input.tax) + toCents(input.tip);
   const printedCents = input.printedTotal && input.printedTotal > 0 ? toCents(input.printedTotal) : null;
   // The card was charged at least the printed total; a lower tip on the tab doesn't change that.
   const billCents = Math.max(computedBillCents, printedCents ?? 0);
@@ -257,7 +267,7 @@ export function checkBill(
 
   // The printed total only includes a tip when the restaurant added one, so
   // check it against the receipt's own math, not against the tip chosen here.
-  const receiptMathCents = toCents(input.subtotal) + toCents(input.tax) + receiptTipCents;
+  const receiptMathCents = toCents(input.subtotal) + feeCents + toCents(input.tax) + receiptTipCents;
   if (printedCents !== null && Math.abs(receiptMathCents - printedCents) >= BILL_TOLERANCE_CENTS) {
     problems.push({ kind: "printed-total-gap", receiptMath: receiptMathCents / 100, printedTotal: printedCents / 100 });
   }

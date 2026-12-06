@@ -46,8 +46,8 @@ test("tax and tip are proportional to each person's subtotal", () => {
     { price: "10.00", assignedTo: ["b"] },
   ];
   const totals = getPersonTotals(items, { subtotal: 40, tax: 4, tip: 8 });
-  assert.deepEqual(totals.get("a"), { subtotal: 30, tax: 3, tip: 6, total: 39 });
-  assert.deepEqual(totals.get("b"), { subtotal: 10, tax: 1, tip: 2, total: 13 });
+  assert.deepEqual(totals.get("a"), { subtotal: 30, fees: 0, tax: 3, tip: 6, total: 39 });
+  assert.deepEqual(totals.get("b"), { subtotal: 10, fees: 0, tax: 1, tip: 2, total: 13 });
 });
 
 test("an awkward three-way split still reconciles to the cent", () => {
@@ -93,7 +93,7 @@ test("unassigned items are not charged to anyone", () => {
   ];
   const totals = getPersonTotals(items, { subtotal: 40, tax: 4, tip: 8 });
   assert.deepEqual([...totals.keys()], ["a"]);
-  assert.deepEqual(totals.get("a"), { subtotal: 20, tax: 2, tip: 4, total: 26 });
+  assert.deepEqual(totals.get("a"), { subtotal: 20, fees: 0, tax: 2, tip: 4, total: 26 });
 });
 
 test("allocateCents always sums to the pool and is deterministic", () => {
@@ -214,4 +214,23 @@ test("getTipPercent rounds to a whole percent of the subtotal", () => {
   assert.equal(getTipPercent(3.98, 198.9), 2);
   assert.equal(getTipPercent(0, 100), 0);
   assert.equal(getTipPercent(10, 0), null);
+});
+
+test("fees are split like tax, in proportion to each person's subtotal", () => {
+  const items: SplittableItem[] = [
+    { price: "60.00", assignedTo: ["a"] },
+    { price: "20.00", assignedTo: ["b"] },
+  ];
+  const totals = getPersonTotals(items, { subtotal: 80, tax: 8, tip: 16, fees: 1.6 });
+  assert.equal(totals.get("a")!.fees, 1.2);
+  assert.equal(totals.get("b")!.fees, 0.4);
+  assert.equal(sumTotalsCents(totals), cents(80 + 8 + 16 + 1.6));
+});
+
+test("checkBill counts fees in the bill and in the receipt's own math", () => {
+  const items: SplittableItem[] = [{ price: "100.00", assignedTo: ["a", "b"] }];
+  const check = checkBill(items, { subtotal: 100, tax: 8, tip: 20, fees: 3, printedTotal: 111 });
+  assert.equal(check.billTotal, 131);
+  assert.equal(check.chargedTotal, 131);
+  assert.ok(billLooksRight(check));
 });

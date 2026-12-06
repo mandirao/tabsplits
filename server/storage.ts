@@ -344,6 +344,7 @@ export class DatabaseStorage implements IStorage {
       subtotal: parseFloat(receipt.subtotal),
       tax: parseFloat(receipt.tax),
       tip: parseFloat(receipt.tip),
+      fees: parseFloat(receipt.fees ?? "0") || 0,
     });
     const owedByPerson = new Map<string, number>();
     receiptPeopleList.forEach(person => {

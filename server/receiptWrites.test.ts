@@ -18,6 +18,7 @@ const DDL = `
   CREATE TABLE receipts (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), user_id varchar REFERENCES users(id),
     restaurant_name text, date timestamp NOT NULL DEFAULT now(), subtotal numeric(10,2) NOT NULL,
     tax numeric(10,2) NOT NULL, tip numeric(10,2) NOT NULL, total numeric(10,2) NOT NULL, image_url text,
+    fees numeric(10,2) NOT NULL DEFAULT 0, fee_label text,
     share_token varchar UNIQUE, paid_by_id varchar, dining_format text);
   CREATE TABLE receipt_items (id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
     receipt_id varchar NOT NULL REFERENCES receipts(id), name text NOT NULL, quantity integer NOT NULL DEFAULT 1,

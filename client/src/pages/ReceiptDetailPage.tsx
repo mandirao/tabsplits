@@ -502,12 +502,14 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
       // Replace totals and items in one server-side transaction: if anything
       // fails, the existing receipt (and its assignments) is left untouched.
       // Assignments are cleared on success because the old items are replaced.
-      const receiptUpdate: Record<string, string> = {};
+      const receiptUpdate: Record<string, string | null> = {};
       if (parsed.restaurantName) receiptUpdate.restaurantName = String(parsed.restaurantName);
       if (parsed.subtotal != null) receiptUpdate.subtotal = Number(parsed.subtotal).toFixed(2);
       if (parsed.tax != null) receiptUpdate.tax = Number(parsed.tax).toFixed(2);
       if (parsed.tip != null) receiptUpdate.tip = Number(parsed.tip).toFixed(2);
       if (parsed.total != null) receiptUpdate.total = Number(parsed.total).toFixed(2);
+      receiptUpdate.fees = (Number(parsed.fees) || 0).toFixed(2);
+      receiptUpdate.feeLabel = parsed.feeLabel ? String(parsed.feeLabel) : null;
       await apiRequest(`/api/receipts/${receiptId}/contents`, "PUT", {
         receipt: receiptUpdate,
         items: newItems.map((item) => ({
@@ -556,7 +558,9 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const subtotal = receipt ? (parseFloat(receipt.subtotal) || 0) : 0;
   const tax = receipt ? (parseFloat(receipt.tax) || 0) : 0;
   const tipAmount = receipt ? (parseFloat(receipt.tip) || 0) : subtotal * 0.2;
-  const total = subtotal + tax + tipAmount;
+  const fees = receipt ? (parseFloat(receipt.fees ?? "0") || 0) : 0;
+  const feeLabel = receipt?.feeLabel || "Fees";
+  const total = subtotal + fees + tax + tipAmount;
 
   useEffect(() => {
     if (receipt && subtotal > 0) {
@@ -589,7 +593,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
     mutationFn: async (data: { tip: number }) => {
       return await apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
         tip: data.tip.toFixed(2),
-        total: (subtotal + tax + data.tip).toFixed(2)
+        total: (subtotal + fees + tax + data.tip).toFixed(2)
       });
     },
     onSuccess: () => {
@@ -602,7 +606,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
     mutationFn: async (itemsTotal: number) => {
       return await apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
         subtotal: itemsTotal.toFixed(2),
-        total: (itemsTotal + tax + tipAmount).toFixed(2),
+        total: (itemsTotal + fees + tax + tipAmount).toFixed(2),
       });
     },
     onSuccess: () => {
@@ -987,7 +991,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const getColorForPerson = (personId: string) => getPersonById(personId)?.color || PERSON_COLORS[0];
 
   // Calculate per-person totals
-  const personTotals = getPersonTotals(items, { subtotal, tax, tip: tipAmount });
+  const personTotals = getPersonTotals(items, { subtotal, tax, tip: tipAmount, fees });
 
   // Check if there are unassigned items
   const hasUnassignedItems = items.some(item => (item.assignedTo as string[] || []).length === 0);
@@ -1082,8 +1086,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   // Determine which totals to display in sticky summary
   const isPersonTab = selectedTab !== "all" && selectedTab !== "unassigned" && !CATEGORY_TABS.includes(selectedTab as any);
   const displayTotals = isPersonTab
-    ? (personTotals.get(selectedTab) || { subtotal: 0, tax: 0, tip: 0, total: 0 })
-    : { subtotal, tax, tip: tipAmount, total };
+    ? (personTotals.get(selectedTab) || { subtotal: 0, fees: 0, tax: 0, tip: 0, total: 0 })
+    : { subtotal, fees, tax, tip: tipAmount, total };
 
   const renderItemRow = (item: ReceiptItem) => {
     const assignedPeople = (item.assignedTo as string[]) || [];
@@ -1416,6 +1420,12 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground flex-wrap">
             <span data-testid="text-receipt-subtotal">Subtotal ${displayTotals.subtotal.toFixed(2)}</span>
             <span>·</span>
+            {fees > 0 && (
+              <>
+                <span data-testid="text-receipt-fees">{feeLabel} ${displayTotals.fees.toFixed(2)}</span>
+                <span>·</span>
+              </>
+            )}
             <span data-testid="text-receipt-tax">Tax ${displayTotals.tax.toFixed(2)}</span>
             <span>·</span>
             {selectedTab === "all" ? (

@@ -13,6 +13,8 @@ export const RECEIPT_SCAN_PROMPT = `Analyze this restaurant receipt image and ex
   "subtotal": 0.00,
   "tax": 0.00,
   "tip": 0.00,
+  "fees": 0.00,
+  "feeLabel": null,
   "total": 0.00
 }
 
@@ -35,8 +37,11 @@ AUTO-GRATUITY / INCLUDED TIP DETECTION (very important):
 - "tip" is always the DOLLAR amount, never the percentage. E.g. "22% Auto-Gratuity (22.00%)   $42.90" → "tip": 42.90
 - A gratuity line often comes AFTER the subtotal (e.g. "Subtotal 198.90 / 22% Auto-Gratuity 42.90 / Tax 20.09 / Total 261.89"). In that case the subtotal does not include it: report the subtotal exactly as printed
 
-FEES ARE NOT TIPS:
-- Fees and surcharges such as "District Improvement Fee (2.00%)", "Kitchen Appreciation Fee", "Health & Wellness Surcharge", "Living Wage Fee" or "Credit Card Fee" are NOT gratuity, even when they show a percentage. Never put their amount in "tip". If they are listed above the subtotal, keep them in the items array as their own line
+FEES ARE NOT TIPS AND NOT ITEMS:
+- Fees and surcharges such as "District Improvement Fee (2.00%)", "Kitchen Appreciation Fee", "Health & Wellness Surcharge", "Living Wage Fee" or "Credit Card Fee" are NOT gratuity, even when they show a percentage. Never put their amount in "tip"
+- Do NOT put these fees in the items array. Put their DOLLAR amount in "fees" (sum them if there are several) and their name exactly as printed in "feeLabel" (join several names with " + "). If there are none, set fees to 0 and feeLabel to null
+- Report "subtotal" exactly as printed, whether or not it includes the fee
+- Charges tied to one order, such as corkage or a cake-cutting or split-plate charge, ARE items
 
 ITEMS LIST:
 - Skip ONLY: order numbers, dates, phone numbers, addresses, headers/footers, tax lines, and any gratuity/tip/service charge lines (those go in "tip")
@@ -45,49 +50,84 @@ ITEMS LIST:
 
 MATH VERIFICATION:
 - sum of item.price (each already a line total) should equal subtotal (before tax/tip)
-- subtotal + tax + tip should equal total
+- subtotal + fees + tax + tip should equal total (or subtotal + tax + tip when the printed subtotal already includes the fee)
 
 Return ONLY the JSON object, no additional text.`;
 
-/** Cleans up the model's JSON: moves gratuity lines into tip, merges duplicate items. */
+const GRATUITY_PATTERN = /auto.?grat|gratuity|\bgrat\b|service.?charge|svc.?chg|large.?party|mandatory.?grat|suggested.?grat|included.?tip|auto.?tip/i;
+/**
+ * Bill-wide fees and surcharges ("District Improvement Fee (2.00%)", "Kitchen
+ * Appreciation Fee", "Living Wage Surcharge"). These are split among diners like
+ * tax, so they come out of the item list. Charges tied to a specific order
+ * (corkage, cake cutting, split plate) stay items so they can be assigned, and
+ * "service fee" is left alone because it's often a gratuity under another name.
+ */
+const FEE_PATTERN = /\bfee\b|surcharge/i;
+const ITEM_FEE_PATTERN = /corkage|cake|cutting|split.?plate|plate.?shar|sharing|service|delivery/i;
+
+export function isBillFeeName(name: string): boolean {
+  return FEE_PATTERN.test(name) && !ITEM_FEE_PATTERN.test(name) && !GRATUITY_PATTERN.test(name);
+}
+
+const money = (n: number) => +n.toFixed(2);
+const near = (a: number, b: number) => Math.abs(a - b) < 0.05;
+
+/**
+ * Cleans up the model's JSON: moves gratuity lines into tip and fee lines into
+ * fees, keeps subtotal as the items-only amount, and merges duplicate items.
+ * Afterwards subtotal + fees + tax + tip should equal total.
+ */
 export function normalizeScanResult(data: any): any {
-  const GRATUITY_PATTERN = /auto.?grat|gratuity|\bgrat\b|service.?charge|svc.?chg|large.?party|mandatory.?grat|suggested.?grat|included.?tip|auto.?tip/i;
-  if (Array.isArray(data.items)) {
-    const gratItems: any[] = [];
-    const cleanItems: any[] = [];
-    for (const item of data.items) {
-      if (GRATUITY_PATTERN.test(String(item.name ?? ""))) {
-        gratItems.push(item);
-      } else {
-        cleanItems.push(item);
-      }
+  const sumPrices = (list: any[]) => list.reduce((sum: number, it: any) => sum + (Number(it.price) || 0), 0);
+  const items: any[] = Array.isArray(data.items) ? data.items : [];
+
+  const gratItems = items.filter(i => GRATUITY_PATTERN.test(String(i.name ?? "")));
+  const feeItems = items.filter(i => !gratItems.includes(i) && isBillFeeName(String(i.name ?? "")));
+  const cleanItems = items.filter(i => !gratItems.includes(i) && !feeItems.includes(i));
+  const itemsSum = sumPrices(cleanItems);
+
+  const modelFees = Number(data.fees) || 0;
+  const feeTotal = money(modelFees + sumPrices(feeItems));
+  const feeLabels = [
+    ...(modelFees > 0 && data.feeLabel ? [String(data.feeLabel)] : []),
+    ...feeItems.map(i => String(i.name).trim()),
+  ];
+  if (Array.isArray(data.items)) data.items = cleanItems;
+  data.fees = feeTotal;
+  data.feeLabel = feeTotal > 0 ? (feeLabels.join(" + ") || "Fee") : null;
+
+  let subtotal = Number(data.subtotal ?? 0);
+  const tax = Number(data.tax ?? 0);
+
+  if (gratItems.length > 0) {
+    const gratTotal = sumPrices(gratItems);
+    // Only take the gratuity out of the subtotal if the subtotal included it.
+    // Most receipts print the gratuity *after* the subtotal ("Subtotal
+    // 198.90 / 22% Auto-Gratuity 42.90"); subtracting there left a $156
+    // subtotal and a tab ~$43 short.
+    if (near(subtotal, itemsSum + gratTotal) || near(subtotal, itemsSum + feeTotal + gratTotal)) {
+      subtotal = Math.max(0, money(subtotal - gratTotal));
     }
-    if (gratItems.length > 0) {
-      const sumPrices = (list: any[]) => list.reduce((sum: number, it: any) => sum + (Number(it.price) || 0), 0);
-      const gratTotal = sumPrices(gratItems);
-      data.items = cleanItems;
-      // Only take the gratuity out of the subtotal if the subtotal included it.
-      // Most receipts print the gratuity *after* the subtotal ("Subtotal
-      // 198.90 / 22% Auto-Gratuity 42.90"); subtracting there left a $156
-      // subtotal and a tab ~$43 short.
-      const subtotal = Number(data.subtotal ?? 0);
-      const includedGrat = Math.abs(subtotal - sumPrices(data.items) - gratTotal) < 0.05;
-      if (includedGrat) data.subtotal = Math.max(0, +(subtotal - gratTotal).toFixed(2));
-      const currentTip = Number(data.tip ?? 0);
-      if (currentTip < gratTotal - 0.01) data.tip = currentTip + gratTotal;
-      const recomputed = +(Number(data.subtotal) + Number(data.tax ?? 0) + Number(data.tip)).toFixed(2);
-      if (Math.abs(recomputed - Number(data.total ?? 0)) >= 0.05) data.total = recomputed;
-    }
+    const currentTip = Number(data.tip ?? 0);
+    if (currentTip < gratTotal - 0.01) data.tip = currentTip + gratTotal;
   }
 
-  {
-    const s = Number(data.subtotal ?? 0);
-    const x = Number(data.tax ?? 0);
-    const t = Number(data.tip ?? 0);
-    const tot = Number(data.total ?? 0);
-    if (t > 0 && Math.abs((s + x) - tot) < 0.05) {
-      data.subtotal = +(s - t).toFixed(2);
-    }
+  // A fee printed above the subtotal is counted in it; keep subtotal items-only.
+  if (feeTotal > 0 && near(subtotal, itemsSum + feeTotal) && !near(subtotal, itemsSum)) {
+    subtotal = Math.max(0, money(subtotal - feeTotal));
+  }
+
+  // The tip was folded into the subtotal ("Subtotal" already includes it).
+  const tip = Number(data.tip ?? 0);
+  const total = Number(data.total ?? 0);
+  if (tip > 0 && near(subtotal + feeTotal + tax, total)) {
+    subtotal = money(subtotal - tip);
+  }
+  data.subtotal = subtotal;
+
+  if (gratItems.length > 0) {
+    const recomputed = money(subtotal + feeTotal + tax + Number(data.tip));
+    if (!near(recomputed, total)) data.total = recomputed;
   }
 
   // "2 HOUSE MARGARITA" with quantity 2: the count is already in quantity.

@@ -277,6 +277,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tax: receipt.tax,
         tip: receipt.tip,
         total: receipt.total,
+        fees: receipt.fees,
+        feeLabel: receipt.feeLabel,
         // Scope the image URL to this share token; /objects checks it against this receipt.
         imageUrl: receipt.imageUrl?.startsWith("/objects/")
           ? `${receipt.imageUrl}?share=${encodeURIComponent(req.params.token)}`

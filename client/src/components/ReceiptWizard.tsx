@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
 import TipCalculator from "@/components/TipCalculator";
@@ -16,7 +16,7 @@ import {
   Camera, Upload, Loader2, RotateCw, RotateCcw, Check, ArrowLeft, ArrowRight,
   Sparkles, Users, Plus, X, CheckCircle2, Circle, AlertTriangle,
   Pencil, Trash2, Phone, MinusCircle, UserPlus, Utensils, Layers, Shuffle, ImageIcon,
-  Share2, Copy, MessageSquare,
+  Share2, Copy, MessageSquare, ChevronRight,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -139,6 +139,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [payerId, setPayerId] = useState<string | null>(null);
   const [venmoInput, setVenmoInput] = useState("");
 
+  // Header: tab name editing, scanned receipt photo, step pill scroller
+  const [editingRestaurantName, setEditingRestaurantName] = useState(false);
+  const [editRestaurantValue, setEditRestaurantValue] = useState("");
+  const [scannedImageUrl, setScannedImageUrl] = useState<string | null>(null);
+  const [showImageDialog, setShowImageDialog] = useState(false);
+  const pillScrollerRef = useRef<HTMLDivElement>(null);
+  const [pillOverflow, setPillOverflow] = useState({ left: false, right: false });
+
   // Step 8 share
   const [wizardShareToken, setWizardShareToken] = useState<string | null>(null);
   const [wizardQrDataUrl, setWizardQrDataUrl] = useState<string>("");
@@ -239,6 +247,50 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   }, [receipt?.id]);
 
 
+  // ─── Header ───────────────────────────────────────────────────────────────
+  const updatePillOverflow = () => {
+    const el = pillScrollerRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setPillOverflow(prev => (prev.left === left && prev.right === right ? prev : { left, right }));
+  };
+
+  // Keep the current step's pill in view (centered when the row overflows).
+  useEffect(() => {
+    const el = pillScrollerRef.current;
+    if (!el || !open) return;
+    const pill = el.querySelector<HTMLElement>(`[data-step-pill="${step}"]`);
+    if (pill) {
+      const target = pill.offsetLeft - (el.clientWidth - pill.offsetWidth) / 2;
+      el.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
+    }
+    updatePillOverflow();
+  }, [step, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("resize", updatePillOverflow);
+    return () => window.removeEventListener("resize", updatePillOverflow);
+  }, [open]);
+
+  useEffect(() => {
+    if (!receiptId) { setScannedImageUrl(null); return; }
+    const stored = sessionStorage.getItem(`scanned_image_${receiptId}`);
+    setScannedImageUrl(stored || receipt?.imageUrl || null);
+  }, [receiptId, receipt?.imageUrl]);
+
+  const saveRestaurantName = async () => {
+    const trimmed = editRestaurantValue.trim();
+    if (!trimmed || !receiptId) return;
+    try {
+      await apiRequest(`/api/receipts/${receiptId}`, "PATCH", { restaurantName: trimmed });
+      queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId] });
+      queryClient.invalidateQueries({ queryKey: ["/api/receipts"] });
+      setEditingRestaurantName(false);
+    } catch { toast({ title: "Failed to update restaurant name", variant: "destructive" }); }
+  };
+
   // ─── Step 0: Scan helpers ─────────────────────────────────────────────────
   const getRotatedBase64 = (): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -275,6 +327,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         tax: (response.tax || 0).toFixed(2),
         tip: (response.tip || 0).toFixed(2),
         total: (response.total || 0).toFixed(2),
+        fees: (Number(response.fees) || 0).toFixed(2),
+        feeLabel: response.feeLabel ?? null,
       });
 
       if (response.items?.length) {
@@ -530,9 +584,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     try {
       const sub = parseFloat(receipt.subtotal) || 0;
       const tax = parseFloat(receipt.tax) || 0;
+      const fees = parseFloat(receipt.fees ?? "0") || 0;
       await apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
         tip: tipAmt.toFixed(2),
-        total: (sub + tax + tipAmt).toFixed(2),
+        total: (sub + fees + tax + tipAmt).toFixed(2),
       });
       await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId] });
     } catch { toast({ title: "Failed to save tip", variant: "destructive" }); }
@@ -692,10 +747,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // ─── Derived data for steps ───────────────────────────────────────────────
   const sub = parseFloat(receipt?.subtotal ?? "0") || 0;
   const tax = parseFloat(receipt?.tax ?? "0") || 0;
-  // item.price is always the line total (see shared/splitMath.ts). Compare it
-  // the same way the split math and the share check do, so "Totals match" here
-  // means everyone's shares will actually add up to the bill.
-  const subtotalDiff = sub > 0 ? Math.abs(reconcileItems(items, sub).difference) : 0;
+  const fees = parseFloat(receipt?.fees ?? "0") || 0;
+  const feeLabel = receipt?.feeLabel || "Fees";
   const hasCategoryData = items.some(i => i.category);
   const hasServiceCharge = items.some(i =>
     SERVICE_CHARGE_TERMS.some(term => i.name.toLowerCase().includes(term))
@@ -704,9 +757,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // Review (step 6): uses the tip chosen on step 5 (tipAmt), not receipt.tip,
   // which is still the pre-save value while saveTip is in flight.
-  const reviewTotals = getPersonTotals(items, { subtotal: sub, tax, tip: tipAmt });
+  const reviewTotals = getPersonTotals(items, { subtotal: sub, tax, tip: tipAmt, fees });
   const billCheck = checkBill(items, {
-    subtotal: sub, tax, tip: tipAmt,
+    subtotal: sub, tax, tip: tipAmt, fees,
     receiptTip: scanFacts?.receiptTip, printedTotal: scanFacts?.printedTotal,
   });
   const billOk = billLooksRight(billCheck);
@@ -725,47 +778,85 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
       {/* ── Header ── */}
       <div className="flex-shrink-0 px-4 pt-safe-top pt-4 pb-2 border-b bg-card">
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="text-lg font-bold leading-tight">{STEP_LABELS[step]}</h1>
-            {step === 4 && items.length > 0 && (
-              <span className={`flex-shrink-0 flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full ${assignedCount === items.length ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-500"}`}>
-                {assignedCount === items.length
-                  ? <><Check className="h-3 w-3" /> Done</>
-                  : `${assignedCount}/${items.length}`}
-              </span>
+        <div className="flex items-start justify-between gap-2 mb-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-lg font-bold leading-tight">{STEP_LABELS[step]}</h1>
+              {step === 4 && items.length > 0 && (
+                <span className={`flex-shrink-0 flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full ${assignedCount === items.length ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-500"}`}>
+                  {assignedCount === items.length
+                    ? <><Check className="h-3 w-3" /> Done</>
+                    : `${assignedCount}/${items.length}`}
+                </span>
+              )}
+            </div>
+            {/* Tab name: secondary context, tap to rename */}
+            {receiptId && receipt && (
+              <button
+                className="mt-0.5 flex items-center gap-1 max-w-full text-xs text-muted-foreground hover:text-foreground transition-colors rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => { setEditRestaurantValue(receipt.restaurantName ?? ""); setEditingRestaurantName(true); }}
+                data-testid="button-edit-restaurant-name"
+              >
+                <span className="truncate">{receipt.restaurantName || "Unknown Restaurant"}</span>
+                <Pencil className="h-2.5 w-2.5 flex-shrink-0" />
+              </button>
             )}
           </div>
-          {receiptId && (
-            <Button size="sm" variant="ghost" onClick={() => onClose(receiptId)} className="text-xs text-muted-foreground" data-testid="button-exit-wizard">
-              Exit to receipt
-            </Button>
-          )}
+          <div className="flex items-center flex-shrink-0 -mr-2">
+            {scannedImageUrl && step > 0 && (
+              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => setShowImageDialog(true)} aria-label="View receipt photo" data-testid="button-view-scanned-image">
+                <ImageIcon className="h-4 w-4 text-muted-foreground" />
+              </Button>
+            )}
+            {receiptId && (
+              <Button size="sm" variant="ghost" onClick={() => onClose(receiptId)} className="text-xs text-muted-foreground" data-testid="button-exit-wizard">
+                Exit to receipt
+              </Button>
+            )}
+          </div>
         </div>
         <div className="h-1.5 bg-muted rounded-full overflow-hidden">
           <div className="h-full bg-primary rounded-full transition-all duration-500" style={{ width: `${((step + 1) / 9) * 100}%` }} />
         </div>
-        <div className="flex gap-1 mt-2 overflow-x-auto scrollbar-hide pb-0.5">
-          {STEP_PILLS.map((pill, i) => (
-            i < step ? (
-              <button
-                key={pill}
-                onClick={() => setStep(i)}
-                className="flex-shrink-0 flex items-center gap-0.5 text-[10px] px-2 py-0.5 rounded-full font-medium bg-primary/20 text-primary hover:bg-primary/35 transition-colors"
-                data-testid={`wizard-step-pill-${i}`}
-              >
-                <Check className="h-2.5 w-2.5 flex-shrink-0" />{pill}
-              </button>
-            ) : (
-              <span
-                key={pill}
-                className={`flex-shrink-0 text-[10px] px-2 py-0.5 rounded-full font-medium ${i === step ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-                data-testid={`wizard-step-pill-${i}`}
-              >
-                {pill}
-              </span>
-            )
-          ))}
+        {/* Step pills: no scrollbar; a fade + chevron on the clipped edge hints there's more */}
+        <div className="relative mt-2">
+          <div
+            ref={pillScrollerRef}
+            onScroll={updatePillOverflow}
+            className="relative flex gap-1.5 overflow-x-auto scrollbar-hide"
+          >
+            {STEP_PILLS.map((pill, i) => (
+              i < step ? (
+                <button
+                  key={pill}
+                  onClick={() => setStep(i)}
+                  className="flex-shrink-0 flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium bg-primary/20 text-primary hover:bg-primary/35 transition-colors"
+                  data-testid={`wizard-step-pill-${i}`}
+                  data-step-pill={i}
+                >
+                  <Check className="h-3 w-3 flex-shrink-0" />{pill}
+                </button>
+              ) : (
+                <span
+                  key={pill}
+                  className={`flex-shrink-0 text-xs px-2.5 py-1 rounded-full font-medium ${i === step ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+                  data-testid={`wizard-step-pill-${i}`}
+                  data-step-pill={i}
+                  aria-current={i === step ? "step" : undefined}
+                >
+                  {pill}
+                </span>
+              )
+            ))}
+          </div>
+          {pillOverflow.left && (
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-card to-transparent" />
+          )}
+          {pillOverflow.right && (
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-10 flex items-center justify-end bg-gradient-to-l from-card via-card/80 to-transparent">
+              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            </div>
+          )}
         </div>
       </div>
 
@@ -831,8 +922,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             receiptId={receiptId!}
             items={items}
             receipt={receipt}
-            subtotalDiff={subtotalDiff}
-            fromExistingReceipt={!!initialReceiptId}
             onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null })}
             isCategorizing={isCategorizing}
           />
@@ -1125,9 +1214,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             <Card>
               <CardContent className="p-4 space-y-2">
                 <div className="flex justify-between text-sm"><span className="text-muted-foreground">Subtotal</span><span>${sub.toFixed(2)}</span></div>
+                {fees > 0 && <div className="flex justify-between gap-3 text-sm"><span className="text-muted-foreground min-w-0">{feeLabel}</span><span className="flex-shrink-0">${fees.toFixed(2)}</span></div>}
                 <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tax</span><span>${tax.toFixed(2)}</span></div>
                 <div className="flex justify-between text-sm"><span className="text-muted-foreground">Tip ({Math.round(tipPct)}%)</span><span>${tipAmt.toFixed(2)}</span></div>
-                <div className="flex justify-between font-semibold border-t pt-2 mt-1"><span>Total</span><span>${(sub + tax + tipAmt).toFixed(2)}</span></div>
+                <div className="flex justify-between font-semibold border-t pt-2 mt-1"><span>Total</span><span>${(sub + fees + tax + tipAmt).toFixed(2)}</span></div>
               </CardContent>
             </Card>
 
@@ -1147,9 +1237,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             );
           }
 
-          const currentTotals = reviewTotals.get(currentPerson.id) ?? { subtotal: 0, tax: 0, tip: 0, total: 0 };
+          const currentTotals = reviewTotals.get(currentPerson.id) ?? { subtotal: 0, fees: 0, tax: 0, tip: 0, total: 0 };
           const personSubtotal = currentTotals.subtotal;
-          const personTaxTip = currentTotals.tax + currentTotals.tip;
+          const personTaxTip = currentTotals.fees + currentTotals.tax + currentTotals.tip;
           const personTotal = currentTotals.total;
           const personItems = items.filter(i =>
             (i.assignedTo as string[])?.includes(currentPerson.id)
@@ -1332,7 +1422,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                       <span>${personSubtotal.toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-sm text-muted-foreground">
-                      <span>Tax + tip share</span>
+                      <span>{fees > 0 ? "Fees, tax + tip share" : "Tax + tip share"}</span>
                       <span>${personTaxTip.toFixed(2)}</span>
                     </div>
                   </div>
@@ -1843,18 +1933,57 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Tab name editor (opened from the header) */}
+      <Dialog open={editingRestaurantName} onOpenChange={(o) => !o && setEditingRestaurantName(false)}>
+        <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>Edit Tab Name</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="wizard-tab-name">Restaurant / Tab Name</Label>
+              <Input
+                id="wizard-tab-name"
+                value={editRestaurantValue}
+                onChange={e => setEditRestaurantValue(e.target.value)}
+                placeholder="e.g., Joe's Pizza"
+                onKeyDown={e => { if (e.key === "Enter" && editRestaurantValue.trim()) saveRestaurantName(); }}
+                data-testid="input-restaurant-name"
+                autoFocus
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" className="flex-1" onClick={() => setEditingRestaurantName(false)} data-testid="button-cancel-restaurant-name">
+                Cancel
+              </Button>
+              <Button className="flex-1" onClick={saveRestaurantName} disabled={!editRestaurantValue.trim()} data-testid="button-save-restaurant-name">
+                Save
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Scanned receipt photo (opened from the header) */}
+      <Dialog open={showImageDialog} onOpenChange={setShowImageDialog}>
+        <DialogContent className="max-w-sm p-2">
+          <DialogTitle className="sr-only">Receipt scan</DialogTitle>
+          {scannedImageUrl && (
+            <img src={scannedImageUrl} alt="Scanned receipt" className="w-full rounded-md object-contain max-h-[80vh]" />
+          )}
+        </DialogContent>
+      </Dialog>
+
     </div>
   );
 }
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
-function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExistingReceipt, onEditItem, isCategorizing }: {
+function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing }: {
   receiptId: string;
   items: ReceiptItem[];
   receipt: Receipt | undefined;
-  subtotalDiff: number;
-  fromExistingReceipt?: boolean;
   onEditItem: (item: ReceiptItem) => void;
   isCategorizing: boolean;
 }) {
@@ -1864,29 +1993,90 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
   const [addName, setAddName] = useState("");
   const [addQty, setAddQty] = useState("1");
   const [addPrice, setAddPrice] = useState("");
-  // Restaurant name editing
-  const [editingRestaurantName, setEditingRestaurantName] = useState(false);
-  const [editRestaurantValue, setEditRestaurantValue] = useState("");
-  // Scanned image viewer
-  const [scannedImageUrl, setScannedImageUrl] = useState<string | null>(null);
-  const [showImageDialog, setShowImageDialog] = useState(false);
-
-  useEffect(() => {
-    const stored = sessionStorage.getItem(`scanned_image_${receiptId}`);
-    if (stored) { setScannedImageUrl(stored); return; }
-    if (receipt?.imageUrl) setScannedImageUrl(receipt.imageUrl);
-  }, [receiptId, receipt?.imageUrl]);
+  // Fee editing
+  const [feeDialogOpen, setFeeDialogOpen] = useState(false);
+  const [feeLabelValue, setFeeLabelValue] = useState("");
+  const [feeAmountValue, setFeeAmountValue] = useState("");
+  const [feeSaving, setFeeSaving] = useState(false);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
     queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId] });
   };
 
+  const sub = parseFloat(receipt?.subtotal ?? "0") || 0;
+  const tax = parseFloat(receipt?.tax ?? "0") || 0;
+  const tip = parseFloat(receipt?.tip ?? "0") || 0;
+  const fees = parseFloat(receipt?.fees ?? "0") || 0;
+  const feeLabel = receipt?.feeLabel || "Fee";
+  const recon = reconcileItems(items, sub);
+  const itemsTotal = recon.itemsTotal;
+
+  /** Saves new fee/subtotal values and keeps the stored total in step with them. */
+  const patchFees = (next: { fees: number; feeLabel: string | null; subtotal: number }) =>
+    apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
+      fees: next.fees.toFixed(2),
+      feeLabel: next.fees > 0 ? next.feeLabel : null,
+      subtotal: next.subtotal.toFixed(2),
+      total: (next.subtotal + next.fees + tax + tip).toFixed(2),
+    });
+
   const updateItemCategory = async (itemId: string, category: string | null) => {
     try {
       await apiRequest(`/api/items/${itemId}`, "PATCH", { category: category || null });
       invalidate();
     } catch { toast({ title: "Failed to update category", variant: "destructive" }); }
+  };
+
+  // An item that's really a bill-wide fee ("Dairy Block Improvement Fee") moves
+  // out of the item list and into the receipt's fees, which are split like tax.
+  // If the subtotal counted it (items matched), the subtotal drops with it so
+  // the totals still match afterwards.
+  const convertItemToFee = async (item: ReceiptItem) => {
+    const amount = getItemLineTotal(item);
+    const before = { fees, feeLabel: receipt?.feeLabel ?? null, subtotal: sub };
+    const nextLabel = before.feeLabel && fees > 0 ? `${before.feeLabel} + ${item.name}` : item.name;
+    const nextSubtotal = recon.matches ? Math.max(0, sub - amount) : sub;
+    try {
+      await patchFees({ fees: fees + amount, feeLabel: nextLabel, subtotal: nextSubtotal });
+      try {
+        await apiRequest(`/api/items/${item.id}`, "DELETE");
+      } catch (err) {
+        await patchFees(before).catch(() => {});
+        throw err;
+      }
+      invalidate();
+      toast({ title: "Moved to fees", description: `${item.name} will be split like tax.` });
+    } catch { toast({ title: "Couldn't move that to fees", variant: "destructive" }); }
+  };
+
+  const openFeeDialog = () => {
+    setFeeLabelValue(receipt?.feeLabel ?? "");
+    setFeeAmountValue(fees > 0 ? fees.toFixed(2) : "");
+    setFeeDialogOpen(true);
+  };
+
+  const saveFee = async () => {
+    const amount = Math.max(0, parseFloat(feeAmountValue) || 0);
+    setFeeSaving(true);
+    try {
+      await patchFees({ fees: amount, feeLabel: feeLabelValue.trim() || "Fee", subtotal: sub });
+      invalidate();
+      setFeeDialogOpen(false);
+    } catch { toast({ title: "Failed to save fee", variant: "destructive" }); }
+    finally { setFeeSaving(false); }
+  };
+
+  // Undo for a fee that's really an item someone ordered.
+  const moveFeeToItems = async () => {
+    setFeeSaving(true);
+    try {
+      await apiRequest(`/api/receipts/${receiptId}/items`, "POST", { name: feeLabel, quantity: 1, price: fees.toFixed(2) });
+      await patchFees({ fees: 0, feeLabel: null, subtotal: recon.matches ? sub + fees : sub });
+      invalidate();
+      setFeeDialogOpen(false);
+    } catch { toast({ title: "Couldn't move the fee to items", variant: "destructive" }); }
+    finally { setFeeSaving(false); }
   };
 
   const addItem = async () => {
@@ -1900,45 +2090,46 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
     } catch { toast({ title: "Failed to add item", variant: "destructive" }); }
   };
 
-  const saveRestaurantName = async () => {
-    const trimmed = editRestaurantValue.trim();
-    if (!trimmed) return;
-    try {
-      await apiRequest(`/api/receipts/${receiptId}`, "PATCH", { restaurantName: trimmed });
-      invalidate();
-      setEditingRestaurantName(false);
-    } catch { toast({ title: "Failed to update restaurant name", variant: "destructive" }); }
+  const openAddItem = () => {
+    // Prefill the missing amount: the usual fix is one dropped line.
+    if (recon.difference < 0 && !addPrice) setAddPrice((-recon.difference).toFixed(2));
+    setShowAdd(true);
   };
 
-  const sub = parseFloat(receipt?.subtotal ?? "0") || 0;
-  const itemsTotal = reconcileItems(items, sub).itemsTotal;
+  const gap = Math.abs(recon.difference);
 
   return (
-    <div className="p-4 space-y-4">
-      {subtotalDiff > 0 && sub > 0 && !fromExistingReceipt && (
-        <div className="flex items-start gap-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-          <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0 mt-0.5" />
-          <div className="text-xs text-amber-700 dark:text-amber-300">
-            <p className="font-semibold text-amber-800 dark:text-amber-200 mb-0.5">Items don't add up</p>
-            Items total <strong>${itemsTotal.toFixed(2)}</strong> but receipt shows <strong>${sub.toFixed(2)}</strong> — check for missing items.
+    <div className="px-4 pb-4 space-y-4">
+      {/* Totals check: the one thing to confirm on this step, pinned at the top */}
+      <div className="sticky top-0 z-10 -mx-4 px-4 py-2.5 bg-background/95 backdrop-blur border-b" data-testid="items-totals-check">
+        {sub <= 0 ? (
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-muted-foreground">Items total</span>
+            <span className="font-semibold tabular-nums">${itemsTotal.toFixed(2)}</span>
           </div>
-        </div>
-      )}
-
-      {/* Restaurant name — click to edit, same pattern as admin receipt view */}
-      <div className="relative flex items-center justify-center min-h-[2.25rem]">
-        <button
-          className="text-xl font-bold px-2 py-0.5 rounded-md border border-border/50 bg-transparent cursor-text mx-auto block text-center transition-colors hover:border-border focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => { setEditRestaurantValue(receipt?.restaurantName ?? ""); setEditingRestaurantName(true); }}
-          data-testid="button-edit-restaurant-name"
-        >
-          {receipt?.restaurantName || "Unknown Restaurant"}
-        </button>
-        {scannedImageUrl && (
-          <Button size="icon" variant="ghost" className="absolute right-0"
-            onClick={() => setShowImageDialog(true)} data-testid="button-view-scanned-image">
-            <ImageIcon className="h-4 w-4 text-muted-foreground" />
-          </Button>
+        ) : recon.matches ? (
+          <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400">
+            <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+            <span className="flex-1 font-medium">Items match the receipt subtotal</span>
+            <span className="font-semibold tabular-nums">${sub.toFixed(2)}</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">
+                {recon.difference < 0 ? `$${gap.toFixed(2)} missing from items` : `Items are $${gap.toFixed(2)} over the subtotal`}
+              </p>
+              <p className="text-xs text-amber-700 dark:text-amber-300 tabular-nums">
+                Items ${itemsTotal.toFixed(2)} · receipt subtotal ${sub.toFixed(2)}
+              </p>
+            </div>
+            {recon.difference < 0 && !showAdd && (
+              <Button size="sm" variant="outline" className="flex-shrink-0 h-8" onClick={openAddItem} data-testid="button-add-missing-item-top">
+                <Plus className="h-3.5 w-3.5 mr-1" /> Add item
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -1980,7 +2171,10 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
             <div className="px-2 self-stretch flex items-center flex-shrink-0">
               <Select
                 value={item.category ?? "none"}
-                onValueChange={val => updateItemCategory(item.id, val === "none" ? null : val)}
+                onValueChange={val => {
+                  if (val === "fee") { convertItemToFee(item); return; }
+                  updateItemCategory(item.id, val === "none" ? null : val);
+                }}
               >
                 <SelectTrigger
                   className="rounded-full h-7 text-xs px-3 min-w-[90px] gap-1"
@@ -1995,9 +2189,35 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
                   <SelectItem value="drink">Drink</SelectItem>
                   <SelectItem value="dessert">Dessert</SelectItem>
                   <SelectItem value="other">Other</SelectItem>
+                  <SelectSeparator />
+                  <SelectItem value="fee" data-testid={`option-fee-${item.id}`}>Fee · split like tax</SelectItem>
                 </SelectContent>
               </Select>
             </div>
+          </div>
+        );
+
+        // Fees sit with the items so they're found where people look for them,
+        // but they're labeled as split like tax rather than assigned.
+        const feeSection = fees > 0 && (
+          <div className="border-t">
+            <div className="px-4 py-1.5 bg-muted/40 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+              Fees · split like tax
+            </div>
+            <button
+              className="w-full flex items-center gap-1.5 px-4 py-3 text-left hover-elevate active-elevate-2"
+              onClick={openFeeDialog}
+              data-testid="button-edit-fee"
+            >
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <p className="text-sm font-medium truncate">{feeLabel}</p>
+                  <Pencil className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">Shared by everyone in proportion to what they ordered</p>
+              </div>
+              <span className="text-sm tabular-nums flex-shrink-0">${fees.toFixed(2)}</span>
+            </button>
           </div>
         );
 
@@ -2022,6 +2242,7 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
                     </div>
                   </div>
                 ))}
+                {feeSection}
               </CardContent>
             </Card>
           );
@@ -2029,9 +2250,12 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
 
         return (
           <Card>
-            <CardContent className="p-0 divide-y">
-              {items.length === 0 && <p className="p-4 text-muted-foreground text-sm text-center">No items — add them below.</p>}
-              {items.map(item => renderItemRow(item))}
+            <CardContent className="p-0">
+              <div className="divide-y">
+                {items.length === 0 && <p className="p-4 text-muted-foreground text-sm text-center">No items — add them below.</p>}
+                {items.map(item => renderItemRow(item))}
+              </div>
+              {feeSection}
             </CardContent>
           </Card>
         );
@@ -2042,7 +2266,7 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
         <Card>
           <CardContent className="p-4 space-y-2">
             <p className="text-sm font-medium">Add item</p>
-            <Input placeholder="Item name" value={addName} onChange={e => setAddName(e.target.value)} data-testid="input-add-name" />
+            <Input placeholder="Item name" value={addName} onChange={e => setAddName(e.target.value)} data-testid="input-add-name" autoFocus />
             <div className="flex gap-2">
               <div className="w-20">
                 <label className="text-[10px] text-muted-foreground">Qty</label>
@@ -2063,57 +2287,41 @@ function ReviewItemsStep({ receiptId, items, receipt, subtotalDiff, fromExisting
           </CardContent>
         </Card>
       ) : (
-        <Button variant="outline" className="w-full" onClick={() => setShowAdd(true)} data-testid="button-add-item">
+        <Button variant="outline" className="w-full" onClick={openAddItem} data-testid="button-add-item">
           <Plus className="h-4 w-4 mr-2" /> Add missing item
         </Button>
       )}
 
-      {/* Totals footer */}
-      <Card>
-        <CardContent className="p-4 space-y-1.5">
-          <div className="flex justify-between text-sm"><span className="text-muted-foreground">Items total</span><span>${itemsTotal.toFixed(2)}</span></div>
-          {sub > 0 && <div className={`flex justify-between text-sm ${subtotalDiff > 0 ? "text-amber-600" : "text-muted-foreground"}`}><span>Receipt subtotal</span><span>${sub.toFixed(2)}</span></div>}
-          {sub > 0 && subtotalDiff === 0 && <div className="flex items-center gap-1 text-xs text-green-600"><Check className="h-3 w-3" /> Totals match</div>}
-        </CardContent>
-      </Card>
-
-      {/* Scanned image dialog */}
-      <Dialog open={editingRestaurantName} onOpenChange={(open) => !open && setEditingRestaurantName(false)}>
+      {/* Fee edit dialog */}
+      <Dialog open={feeDialogOpen} onOpenChange={setFeeDialogOpen}>
         <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
           <DialogHeader>
-            <DialogTitle>Edit Tab Name</DialogTitle>
+            <DialogTitle>Edit fee</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Fees like a district improvement or kitchen fee are split like tax: everyone pays in proportion to what they ordered.
+            </p>
             <div className="space-y-2">
-              <Label htmlFor="wizard-tab-name">Restaurant / Tab Name</Label>
-              <Input
-                id="wizard-tab-name"
-                value={editRestaurantValue}
-                onChange={e => setEditRestaurantValue(e.target.value)}
-                placeholder="e.g., Joe's Pizza"
-                onKeyDown={e => { if (e.key === "Enter" && editRestaurantValue.trim()) saveRestaurantName(); }}
-                data-testid="input-restaurant-name"
-                autoFocus
-              />
+              <Label htmlFor="wizard-fee-label">Name on receipt</Label>
+              <Input id="wizard-fee-label" value={feeLabelValue} onChange={e => setFeeLabelValue(e.target.value)} placeholder="e.g., District Improvement Fee" data-testid="input-fee-label" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="wizard-fee-amount">Amount</Label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
+                <Input id="wizard-fee-amount" type="number" step="0.01" min="0" value={feeAmountValue} onChange={e => setFeeAmountValue(e.target.value)} className="pl-6" data-testid="input-fee-amount" />
+              </div>
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" className="flex-1" onClick={() => setEditingRestaurantName(false)} data-testid="button-cancel-restaurant-name">
-                Cancel
+              <Button variant="outline" className="flex-1" onClick={moveFeeToItems} disabled={feeSaving || fees <= 0} data-testid="button-fee-to-items">
+                Move to items
               </Button>
-              <Button className="flex-1" onClick={saveRestaurantName} disabled={!editRestaurantValue.trim()} data-testid="button-save-restaurant-name">
+              <Button className="flex-1" onClick={saveFee} disabled={feeSaving} data-testid="button-save-fee">
                 Save
               </Button>
             </div>
           </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={showImageDialog} onOpenChange={setShowImageDialog}>
-        <DialogContent className="max-w-sm p-2">
-          <DialogTitle className="sr-only">Receipt scan</DialogTitle>
-          {scannedImageUrl && (
-            <img src={scannedImageUrl} alt="Scanned receipt" className="w-full rounded-md object-contain max-h-[80vh]" />
-          )}
         </DialogContent>
       </Dialog>
     </div>

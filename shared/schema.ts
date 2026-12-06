@@ -22,6 +22,11 @@ export const receipts = pgTable("receipts", {
   tax: numeric("tax", { precision: 10, scale: 2 }).notNull(),
   tip: numeric("tip", { precision: 10, scale: 2 }).notNull(),
   total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  // Restaurant fees charged on top of the subtotal ("District Improvement Fee",
+  // "Kitchen Appreciation Fee"…), split among diners like tax. feeLabel keeps the
+  // receipt's own wording so diners recognise the line.
+  fees: numeric("fees", { precision: 10, scale: 2 }).notNull().default("0"),
+  feeLabel: text("fee_label"),
   imageUrl: text("image_url"),
   shareToken: varchar("share_token").unique(),
   paidById: varchar("paid_by_id"),
@@ -89,6 +94,8 @@ export const updateReceiptSchema = z.object({
   tax: numericStringSchema.optional(),
   tip: numericStringSchema.optional(),
   total: numericStringSchema.optional(),
+  fees: numericStringSchema.optional(),
+  feeLabel: z.string().trim().max(200).nullable().optional(),
   imageUrl: z.string().optional(),
   paidById: z.string().nullable().optional(),
   diningFormat: z.enum(["family", "courses", "mixed"]).nullable().optional(),

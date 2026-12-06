@@ -17,12 +17,14 @@ const barTab = () => [
   { name: "District Improvement Fee", quantity: 1, price: 3.9 },
 ];
 
-test("a correct read passes through unchanged", () => {
+test("a correct read keeps its totals, with the fee moved out of the subtotal into fees", () => {
   const out = normalizeScanResult({ subtotal: 198.9, tax: 20.09, tip: 42.9, total: 261.89, items: barTab() });
-  assert.equal(out.subtotal, 198.9);
+  assert.equal(out.subtotal, 195);
+  assert.equal(out.fees, 3.9);
+  assert.equal(out.feeLabel, "District Improvement Fee");
   assert.equal(out.tip, 42.9);
   assert.equal(out.total, 261.89);
-  assert.equal(out.items.length, 9);
+  assert.equal(out.items.length, 8);
 });
 
 test("gratuity listed as an item after the subtotal moves to tip without shrinking the subtotal", () => {
@@ -30,7 +32,8 @@ test("gratuity listed as an item after the subtotal moves to tip without shrinki
     subtotal: 198.9, tax: 20.09, tip: 0, total: 261.89,
     items: [...barTab(), { name: "22% Auto-Gratuity (22.00%)", quantity: 1, price: 42.9 }],
   });
-  assert.equal(out.subtotal, 198.9);
+  assert.equal(out.subtotal, 195);
+  assert.equal(out.fees, 3.9);
   assert.equal(out.tip, 42.9);
   assert.equal(out.total, 261.89);
   assert.ok(!out.items.some((i: any) => /grat/i.test(i.name)));
@@ -41,15 +44,63 @@ test("gratuity counted inside the subtotal is taken back out of it", () => {
     subtotal: 241.8, tax: 20.09, tip: 0, total: 261.89,
     items: [...barTab(), { name: "Auto Gratuity", quantity: 1, price: 42.9 }],
   });
-  assert.equal(out.subtotal, 198.9);
+  assert.equal(out.subtotal, 195);
+  assert.equal(out.fees, 3.9);
   assert.equal(out.tip, 42.9);
   assert.equal(out.total, 261.89);
 });
 
 test("a percentage fee is not mistaken for gratuity", () => {
   const out = normalizeScanResult({ subtotal: 198.9, tax: 20.09, tip: 42.9, total: 261.89, items: barTab() });
-  assert.ok(out.items.some((i: any) => i.name === "District Improvement Fee"));
+  assert.ok(!out.items.some((i: any) => /fee/i.test(i.name)));
+  assert.equal(out.fees, 3.9);
   assert.equal(out.tip, 42.9);
+});
+
+test("a fee printed after the subtotal leaves the subtotal alone", () => {
+  const items = barTab().filter(i => !/fee/i.test(i.name));
+  const out = normalizeScanResult({
+    subtotal: 195, tax: 20.09, tip: 42.9, total: 261.89,
+    items: [...items, { name: "Dairy Block Improvement Fee", quantity: 1, price: 3.9 }],
+  });
+  assert.equal(out.subtotal, 195);
+  assert.equal(out.fees, 3.9);
+  assert.equal(out.feeLabel, "Dairy Block Improvement Fee");
+  assert.equal(out.total, 261.89);
+});
+
+test("fees the model already reported are kept, and taken out of a subtotal that includes them", () => {
+  const items = barTab().filter(i => !/fee/i.test(i.name));
+  const out = normalizeScanResult({
+    subtotal: 198.9, tax: 20.09, tip: 0, total: 218.99, fees: 3.9, feeLabel: "Kitchen Appreciation Fee", items,
+  });
+  assert.equal(out.subtotal, 195);
+  assert.equal(out.fees, 3.9);
+  assert.equal(out.feeLabel, "Kitchen Appreciation Fee");
+});
+
+test("several fees are summed and their names joined", () => {
+  const out = normalizeScanResult({
+    subtotal: 100, tax: 8, tip: 0, total: 111,
+    items: [
+      { name: "Burger", quantity: 1, price: 100 },
+      { name: "Living Wage Surcharge", quantity: 1, price: 2 },
+      { name: "Credit Card Fee", quantity: 1, price: 1 },
+    ],
+  });
+  assert.equal(out.fees, 3);
+  assert.equal(out.feeLabel, "Living Wage Surcharge + Credit Card Fee");
+  assert.equal(out.subtotal, 100);
+});
+
+test("order-specific charges like corkage stay items", () => {
+  const out = normalizeScanResult({
+    subtotal: 45, tax: 0, tip: 0, total: 45,
+    items: [{ name: "Pasta", quantity: 1, price: 25 }, { name: "Corkage Fee", quantity: 1, price: 20 }],
+  });
+  assert.equal(out.items.length, 2);
+  assert.equal(out.fees, 0);
+  assert.equal(out.feeLabel, null);
 });
 
 test("a leading count matching the quantity is stripped from the name", () => {
