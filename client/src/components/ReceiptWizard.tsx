@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
-import DinersStep, { type RankedPerson } from "@/components/DinersStep";
+import DinersStep, { contactsSupported, pickContacts, type RankedPerson } from "@/components/DinersStep";
 import TipCalculator from "@/components/TipCalculator";
 import { apiRequest } from "@/lib/queryClient";
 import { SCAN_JPEG_QUALITY, scanImageScale, trySessionStore } from "@/lib/imageUtils";
@@ -17,7 +17,7 @@ import {
   Camera, Upload, Loader2, RotateCw, RotateCcw, Check, ArrowLeft, ArrowRight,
   Sparkles, Users, Plus, X, CheckCircle2, Circle, AlertTriangle,
   Pencil, Trash2, MinusCircle, UserPlus, Utensils, Layers, Shuffle, ImageIcon,
-  Share2, Copy, MessageSquare, ChevronRight,
+  Share2, Copy, MessageSquare, ChevronRight, Phone, Search,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -37,8 +37,8 @@ import { useReceiptFees } from "@/hooks/useReceiptFees";
 import { useDeleteReceiptItem, useUpdateReceiptItem } from "@/hooks/useReceiptItemMutations";
 import QRCodeLib from "qrcode";
 import type { Receipt, ReceiptItem, Person } from "@shared/schema";
-import { getItemLineTotal, getItemShares, getPersonTotals, describeSubtotalMismatch, reconcileItems, checkBill, billLooksRight, findLowTotals, type BillCheck } from "@shared/splitMath";
-import { CAT_LABELS, CAT_LABELS_SINGULAR, getInitials, PERSON_COLORS } from "@/lib/categories";
+import { getItemLineTotal, getPersonTotals, describeSubtotalMismatch, reconcileItems, checkBill, billLooksRight, findLowTotals, type BillCheck } from "@shared/splitMath";
+import { CAT_LABELS, getInitials, PERSON_COLORS } from "@/lib/categories";
 import { firstNameOnly as firstName } from "@/lib/receiptSummary";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
 import ReceiptSummaryItemRow from "@/components/ReceiptSummaryItemRow";
@@ -123,8 +123,9 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [assignPeople, setAssignPeople] = useState<string[]>([]);
   const [assignedQuantities, setAssignedQuantities] = useState<Record<string, number>>({});
   const [isAssigning, setIsAssigning] = useState(false);
-  const [drawerCatOverrides, setDrawerCatOverrides] = useState<Record<string, string>>({});
-  const [drawerQtyOverrides, setDrawerQtyOverrides] = useState<Record<string, number>>({});
+  // "✓ Assigned to Sam" holds on the button for a beat before the next item slides in.
+  const [justAssigned, setJustAssigned] = useState<string | null>(null);
+  const advanceCancelledRef = useRef(false);
   // Sequential auto-advance
   const [autoAdvanceMode, setAutoAdvanceMode] = useState(true);
   const [autoAssignDone, setAutoAssignDone] = useState(false);
@@ -494,6 +495,13 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   };
 
   // ─── Step 4: Assign ───────────────────────────────────────────────────────
+  // Someone added from the assign sheet joins the tab and is selected for the open item.
+  const selectAddedDiner = async (personId: string) => {
+    await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
+    setAssignPeople(prev => (prev.includes(personId) ? prev : [...prev, personId]));
+    setAssignedQuantities(prev => (Object.keys(prev).length > 0 ? { ...prev, [personId]: 1 } : prev));
+  };
+
   const openAssignSheet = (
     label: string,
     itemIds: string[],
@@ -505,38 +513,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       (currentAssignment?.some(pid => (qtys[pid] ?? 0) > 0) ?? false);
     setAssignPeople(currentAssignment ?? []);
     setAssignedQuantities(qtys);
-    setDrawerCatOverrides({});
-    setDrawerQtyOverrides({});
     setAssignSheet({ label, itemIds });
-  };
-
-  const changeItemQuantity = async (itemId: string, qty: number) => {
-    if (qty < 1) return;
-    setDrawerQtyOverrides(prev => ({ ...prev, [itemId]: qty }));
-    try {
-      await apiRequest(`/api/items/${itemId}`, "PATCH", { quantity: qty });
-      queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-    } catch {
-      setDrawerQtyOverrides(prev => { const n = { ...prev }; delete n[itemId]; return n; });
-    }
-  };
-
-  const changeItemCategory = async (itemId: string, cat: string) => {
-    setDrawerCatOverrides(prev => ({ ...prev, [itemId]: cat }));
-    try {
-      await apiRequest(`/api/items/${itemId}`, "PATCH", { category: cat === "__none__" ? null : cat });
-      queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-    } catch {
-      setDrawerCatOverrides(prev => { const n = { ...prev }; delete n[itemId]; return n; });
-    }
   };
 
   const saveAssignEdit = useUpdateReceiptItem(receiptId, { quiet: true });
   const deleteAssignEditItem = useDeleteReceiptItem(receiptId, { quiet: true });
 
-  const confirmAssign = async () => {
-    if (!assignSheet) return;
-    if (assignPeople.length === 0 && autoAdvanceMode) return;
+  const saveAssignment = async (): Promise<boolean> => {
+    if (!assignSheet) return false;
     setIsAssigning(true);
     try {
       const qtys = assignPeople.length === 0 ? {} : assignedQuantities;
@@ -546,26 +530,52 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
         )
       );
       await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-      setAssignSheet(null);
+      return true;
     } catch (err: any) {
       toast({ title: "Assignment failed", description: err.message, variant: "destructive" });
+      return false;
     } finally {
       setIsAssigning(false);
     }
   };
 
+  const confirmAssign = async () => {
+    if (!assignSheet) return;
+    if (assignPeople.length === 0 && autoAdvanceMode) return;
+    if (await saveAssignment()) setAssignSheet(null);
+  };
+
+  // Opens the next item in place (no close/reopen), so the sheet can slide the new one in.
+  const advanceTo = (processed: Set<string>) => {
+    const next = getSeqItems(items, processed)[0];
+    if (!next) { setAssignSheet(null); return; }
+    openAssignSheet(next.name, [next.id],
+      (next.assignedTo as string[]) || [],
+      (next.assignedQuantities as Record<string, number>) || {},
+    );
+  };
+
   const confirmAssignAndNext = async () => {
-    if (!assignSheet || assignPeople.length === 0) return;
-    // Mark as processed immediately so auto-advance skips it before query refetches
-    setSeqProcessed(prev => new Set([...prev, ...assignSheet.itemIds]));
-    await confirmAssign();
-    // auto-advance effect opens the next item once assignSheet becomes null
+    if (!assignSheet || assignPeople.length === 0 || justAssigned) return;
+    const ids = assignSheet.itemIds;
+    const who = assignPeople.length === peopleWithColors.length && assignPeople.length > 1
+      ? "everyone"
+      : assignPeople.map(pid => firstName(peopleWithColors.find(p => p.id === pid)?.name ?? "")).join(" & ");
+    advanceCancelledRef.current = false;
+    if (!(await saveAssignment())) return;
+    const processed = new Set([...seqProcessed, ...ids]);
+    setSeqProcessed(processed);
+    setJustAssigned(who);
+    await new Promise(r => setTimeout(r, 450));
+    setJustAssigned(null);
+    if (!advanceCancelledRef.current) advanceTo(processed);
   };
 
   const skipAndNext = () => {
-    if (!assignSheet) return;
-    setSeqProcessed(prev => new Set([...prev, ...assignSheet.itemIds]));
-    setAssignSheet(null);
+    if (!assignSheet || justAssigned) return;
+    const processed = new Set([...seqProcessed, ...assignSheet.itemIds]);
+    setSeqProcessed(processed);
+    advanceTo(processed);
   };
 
   /** Opens the assign sheet for one item from the review step (not the auto-advance flow), optionally adding someone. */
@@ -1601,18 +1611,39 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       </div>
 
       {/* ── Assign People Sheet ── */}
-      <BottomSheet open={!!assignSheet} onClose={() => { setAssignSheet(null); setAutoAdvanceMode(false); }}
+      <BottomSheet open={!!assignSheet}
+        onClose={() => { advanceCancelledRef.current = true; setAssignSheet(null); setAutoAdvanceMode(false); }}
+        contentKey={assignSheet?.itemIds.join(",") ?? null}
+        progress={(() => {
+          if (!autoAdvanceMode || assignSheet?.itemIds.length !== 1) return undefined;
+          const currentDone = seqProcessed.has(assignSheet.itemIds[0]);
+          const remaining = getSeqItems(items, new Set([...seqProcessed, ...assignSheet.itemIds])).length;
+          const total = seqProcessed.size + (currentDone ? 0 : 1) + remaining;
+          return total > 0 ? seqProcessed.size / total : undefined;
+        })()}
+        headerAction={autoAdvanceMode && assignSheet?.itemIds.length === 1 ? (
+          <Button variant="ghost" size="sm" className="h-9 px-2 text-sm font-normal text-link" onClick={skipAndNext}
+            disabled={isAssigning || !!justAssigned} data-testid="button-skip-item">
+            Skip
+          </Button>
+        ) : undefined}
         title={assignSheet?.itemIds.length === 1
-          ? <div className="flex items-center justify-between w-full">
-              <span>Who had a <strong>{items.find(i => i.id === assignSheet?.itemIds[0])?.name ?? assignSheet?.label}</strong>?</span>
-              {autoAdvanceMode && (
-                <button type="button" onClick={skipAndNext} disabled={isAssigning}
-                  className="text-sm font-normal text-link transition-colors ml-2 flex-shrink-0 disabled:opacity-40"
-                  data-testid="button-skip-item">
-                  Skip
-                </button>
-              )}
-            </div>
+          ? (() => {
+              const item = items.find(i => i.id === assignSheet.itemIds[0]);
+              return (
+                <span>
+                  Who had a <strong>{item?.name ?? assignSheet.label}</strong>?
+                  {item && (
+                    <button type="button" aria-label={`Edit ${item.name}`}
+                      onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
+                      className="inline-flex align-middle ml-1 -mt-0.5 p-1 rounded-md text-muted-foreground hover-elevate active-elevate-2"
+                      data-testid={`button-assign-edit-item-${item.id}`}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </span>
+              );
+            })()
           : `Assign ${assignSheet?.itemIds.length ?? ""} items`}
         footer={(() => {
           const isSingle = assignSheet?.itemIds.length === 1;
@@ -1621,6 +1652,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             ...(assignSheet?.itemIds ?? []),
           ]));
           const isLast = seqRemaining.length === 0;
+
+          if (justAssigned) {
+            return (
+              <Button className="w-full h-12 pointer-events-none" aria-live="polite" data-testid="button-assign-and-next">
+                <Check className="h-4 w-4 mr-2" /> Assigned to {justAssigned}
+              </Button>
+            );
+          }
 
           if (autoAdvanceMode && isSingle) {
             return (
@@ -1652,45 +1691,17 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           const item = items.find(i => i.id === assignSheet.itemIds[0]);
           if (!item) return undefined;
           const linePrice = getItemLineTotal(item);
-          const qty = drawerQtyOverrides[item.id] ?? item.quantity ?? 1;
-          const effectiveCat = drawerCatOverrides[item.id] ?? item.category ?? "__none__";
-          const catOptions = [...Object.entries(CAT_LABELS_SINGULAR), ["__none__", "Uncategorized"]] as [string, string][];
+          const qty = item.quantity ?? 1;
           return (
             <div className="flex items-center gap-2">
-              {/* Qty stepper */}
-              <div className="flex items-center gap-1.5">
-                <Button size="icon" variant="outline"
-                  onClick={() => changeItemQuantity(item.id, qty - 1)}
-                  disabled={qty <= 1}
-                  data-testid={`button-qty-minus-${item.id}`}>
-                  <span className="text-base leading-none select-none">−</span>
-                </Button>
-                <span className="w-5 text-center text-sm font-semibold tabular-nums" data-testid={`text-qty-${item.id}`}>{qty}</span>
-                <Button size="icon" variant="outline"
-                  onClick={() => changeItemQuantity(item.id, qty + 1)}
-                  data-testid={`button-qty-plus-${item.id}`}>
-                  <span className="text-base leading-none select-none">+</span>
-                </Button>
-              </div>
-              {/* Receipt total — fixed, never recalculated */}
+              {/* Quiet for one; gold for 2+, since those may need splitting across people */}
+              <QtyBadge qty={qty} testId={`text-qty-${item.id}`} />
               <span className="text-sm font-medium tabular-nums" data-testid={`text-item-price-${item.id}`}>
                 ${linePrice.toFixed(2)}
               </span>
-              <Select value={effectiveCat} onValueChange={v => changeItemCategory(item.id, v)}>
-                <SelectTrigger className="w-auto h-7 text-xs gap-1 px-2 border-dashed" data-testid={`select-cat-${item.id}`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {catOptions.map(([val, label]) => (
-                    <SelectItem key={val} value={val}>{label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-link ml-auto"
-                onClick={() => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
-                data-testid={`button-assign-edit-item-${item.id}`}>
-                <Pencil className="h-3 w-3 mr-1" /> Edit item
-              </Button>
+              {qty > 1 && (
+                <span className="text-xs text-muted-foreground tabular-nums">${(linePrice / qty).toFixed(2)} each</span>
+              )}
             </div>
           );
         })()}>
@@ -1698,10 +1709,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           {/* ── Bulk item meta: category + price per item ── */}
           {assignSheet && assignSheet.itemIds.length > 1 && (() => {
             const sheetItems = assignSheet.itemIds.map(id => items.find(i => i.id === id)).filter(Boolean) as ReceiptItem[];
-            const effectiveCat = (id: string) => drawerCatOverrides[id] ?? items.find(i => i.id === id)?.category ?? "__none__";
-            const catOptions = [...Object.entries(CAT_LABELS), ["__none__", "Uncategorized"]] as [string, string][];
-
-            // Bulk: list each item with category + price
+            // Bulk: list each item with its quantity and price
             return (
               <div className="space-y-1 rounded-md border border-border overflow-hidden">
                 {sheetItems.map((item, idx) => {
@@ -1709,17 +1717,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   return (
                     <div key={item.id}
                       className={`flex items-center gap-2 px-3 py-2 ${idx < sheetItems.length - 1 ? "border-b border-border" : ""}`}>
+                      <QtyBadge qty={item.quantity ?? 1} testId={`text-qty-${item.id}`} />
                       <span className="flex-1 text-sm truncate">{item.name}</span>
-                      <Select value={effectiveCat(item.id)} onValueChange={v => changeItemCategory(item.id, v)}>
-                        <SelectTrigger className="w-auto h-6 text-xs gap-1 px-2 border-dashed shrink-0" data-testid={`select-cat-${item.id}`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {catOptions.map(([val, label]) => (
-                            <SelectItem key={val} value={val}>{label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
                       <span className="text-xs text-muted-foreground tabular-nums shrink-0" data-testid={`text-item-price-${item.id}`}>
                         ${totalPrice.toFixed(2)}
                       </span>
@@ -1732,7 +1731,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
           {(() => {
             const currentCat = assignSheet?.itemIds.length === 1
-              ? (drawerCatOverrides[assignSheet.itemIds[0]] ?? items.find(i => i.id === assignSheet.itemIds[0])?.category)
+              ? items.find(i => i.id === assignSheet.itemIds[0])?.category
               : null;
 
             const isSingleMeal = currentCat === "meal" && diningFormat === "courses";
@@ -1785,51 +1784,27 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 }
               : undefined;
 
-            const singleItem = assignSheet?.itemIds.length === 1 ? items.find(i => i.id === assignSheet.itemIds[0]) : undefined;
-            const sheetQty = singleItem ? (drawerQtyOverrides[singleItem.id] ?? singleItem.quantity ?? 1) : 1;
-            const quantityCallout = singleItem && sheetQty > 1 ? (() => {
-              const lineTotal = getItemLineTotal(singleItem);
-              const unitPrice = lineTotal / sheetQty;
-              const shares = getItemShares({ price: lineTotal, assignedTo: assignPeople, assignedQuantities });
-              // 1, 0.5, 0.33: drops trailing zeros
-              const fmtUnits = (n: number) => String(Math.round(n * 100) / 100);
-              return (
-                <div className="rounded-lg border-2 border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-3 space-y-1.5" data-testid="callout-multi-quantity">
-                  <p className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                    {sheetQty} on this line · ${unitPrice.toFixed(2)} each
-                  </p>
-                  {assignPeople.length === 0 ? (
-                    <p className="text-xs text-amber-800 dark:text-amber-200">
-                      Pick everyone who had one. If two people shared one, use "Adjust amounts" so the other {sheetQty === 2 ? "one goes" : "ones go"} to whoever had {sheetQty === 2 ? "it" : "them"}.
-                    </p>
-                  ) : (
-                    <p className="text-xs text-amber-800 dark:text-amber-200" data-testid="text-multi-quantity-preview">
-                      {assignPeople.map(pid => {
-                        const person = peopleWithColors.find(p => p.id === pid);
-                        const units = unitPrice > 0 ? (shares[pid] ?? 0) / unitPrice : 0;
-                        return `${person ? firstName(person.name) : "?"} pays for ${fmtUnits(units)}`;
-                      }).join(" · ")}
-                    </p>
-                  )}
-                </div>
-              );
-            })() : null;
 
             return (
-              <>
-              {quantityCallout}
               <AssignPersonSheetBody
                 addPersonSlot={
                   <InlineAddDiner
                     pending={addPersonMutation.isPending}
-                    onAdd={async (name) => {
-                      const person = await addPersonMutation.mutateAsync({ name });
-                      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
-                      setAssignPeople(prev => [...prev, person.id]);
-                      if (Object.keys(assignedQuantities).length > 0) {
-                        setAssignedQuantities(prev => ({ ...prev, [person.id]: 1 }));
-                      }
+                    available={allPeople.filter(p => !receiptPeople.some(r => r.id === p.id))}
+                    onAddNew={async (name, phone) => {
+                      const person = await addPersonMutation.mutateAsync({ name, phone });
+                      await selectAddedDiner(person.id);
                     }}
+                    onAddExisting={async (personId) => {
+                      try {
+                        await apiRequest(`/api/receipts/${receiptId}/people`, "POST", { personId });
+                      } catch (err: any) {
+                        toast({ title: "Failed to add diner", description: err?.message, variant: "destructive" });
+                        throw err;
+                      }
+                      await selectAddedDiner(personId);
+                    }}
+                    onContactsError={() => toast({ title: "Could not open contacts", description: "Type their name instead.", variant: "destructive" })}
                   />
                 }
                 people={peopleWithColors}
@@ -1840,7 +1815,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 resetKey={assignSheet?.itemIds.join(",") ?? null}
                 getChipAnnotation={getAnnotation}
               />
-              </>
             );
           })()}
 
@@ -2387,21 +2361,41 @@ function AssignCategorySection({ label, items, assigned, peopleWithColors, getPe
 
 /**
  * "+ Add diner" chip for the assign sheet: someone forgotten on the diners
- * step can be added (and selected) without leaving the wizard.
+ * step can be added (and selected) without leaving the wizard. It offers the
+ * same sources as the diners step: regulars first, a search of every saved
+ * diner, the phone's contacts, or a brand-new name.
  */
-function InlineAddDiner({ pending, onAdd }: { pending: boolean; onAdd: (name: string) => Promise<void> }) {
+function InlineAddDiner({ pending, available, onAddNew, onAddExisting, onContactsError }: {
+  pending: boolean;
+  /** Saved diners not on this tab, most likely first. */
+  available: RankedPerson[];
+  onAddNew: (name: string, phone?: string) => Promise<void>;
+  onAddExisting: (personId: string) => Promise<void>;
+  onContactsError: () => void;
+}) {
   const [editing, setEditing] = useState(false);
-  const [name, setName] = useState("");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const submit = async () => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    try {
-      await onAdd(trimmed);
-      setName("");
-      setEditing(false);
-    } catch { /* the mutation's onError already showed a toast */ }
+  const q = query.trim();
+  const ql = q.toLowerCase();
+  const matches = (ql ? available.filter(p => p.name.toLowerCase().includes(ql)) : available).slice(0, 6);
+  const exact = ql ? available.find(p => p.name.trim().toLowerCase() === ql) : undefined;
+
+  const close = () => { setEditing(false); setQuery(""); };
+  const run = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); close(); } catch { /* the caller already showed a toast */ } finally { setBusy(false); }
   };
+  const addExisting = (id: string) => run(() => onAddExisting(id));
+  // Enter picks the saved diner with that exact name rather than making a duplicate.
+  const submit = () => { if (q) (exact ? addExisting(exact.id) : run(() => onAddNew(q))); };
+  const fromContacts = () => run(async () => {
+    let picked: Awaited<ReturnType<typeof pickContacts>>;
+    try { picked = await pickContacts(); } catch { onContactsError(); return; }
+    for (const c of picked) await onAddNew(c.name, c.phone);
+  });
 
   if (!editing) {
     return (
@@ -2412,16 +2406,70 @@ function InlineAddDiner({ pending, onAdd }: { pending: boolean; onAdd: (name: st
       </button>
     );
   }
+  const working = busy || pending;
   return (
-    <form className="flex items-center gap-1.5 w-full" onSubmit={e => { e.preventDefault(); submit(); }}>
-      <Input autoFocus placeholder="Name" value={name} onChange={e => setName(e.target.value)}
-        className="h-9 flex-1" data-testid="input-sheet-add-diner" />
-      <Button type="submit" size="sm" className="h-9" disabled={!name.trim() || pending} data-testid="button-sheet-add-diner-save">
-        {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add"}
-      </Button>
-      <Button type="button" size="icon" variant="ghost" className="h-9 w-9" onClick={() => { setEditing(false); setName(""); }}>
-        <X className="h-4 w-4" />
-      </Button>
-    </form>
+    <div className="w-full rounded-lg border p-2 space-y-2" data-testid="container-sheet-add-diner">
+      <form className="flex items-center gap-1.5" onSubmit={e => { e.preventDefault(); submit(); }}>
+        <div className="relative flex-1">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input autoFocus placeholder={available.length ? "Search or type a new name" : "Name"} value={query}
+            onChange={e => setQuery(e.target.value)} autoCapitalize="words"
+            className="h-9 pl-8" data-testid="input-sheet-add-diner" />
+        </div>
+        <Button type="button" size="icon" variant="ghost" className="h-9 w-9" onClick={close} aria-label="Cancel adding a diner">
+          <X className="h-4 w-4" />
+        </Button>
+      </form>
+
+      {matches.length > 0 && (
+        <div>
+          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+            {ql ? "Saved diners" : "Your regulars"}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {matches.map(p => (
+              <button key={p.id} type="button" disabled={working} onClick={() => addExisting(p.id)}
+                className="flex items-center gap-1 px-2.5 h-8 rounded-full border text-sm hover-elevate active-elevate-2 disabled:opacity-50"
+                data-testid={`button-sheet-add-existing-${p.id}`}>
+                <Plus className="h-3.5 w-3.5" /> {p.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {q && !exact && (
+        <button type="button" disabled={working} onClick={submit}
+          className="w-full flex items-center gap-2 px-2 h-9 rounded-md text-sm text-left hover-elevate active-elevate-2 disabled:opacity-50"
+          data-testid="button-sheet-add-diner-save">
+          {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4 text-muted-foreground" />}
+          <span className="truncate">Add <strong>{q}</strong> as a new diner</span>
+        </button>
+      )}
+
+      {contactsSupported && (
+        <button type="button" disabled={working} onClick={fromContacts}
+          className="w-full flex items-center gap-2 px-2 h-9 rounded-md text-sm text-link hover-elevate active-elevate-2 disabled:opacity-50"
+          data-testid="button-sheet-add-diner-contacts">
+          <Phone className="h-4 w-4" /> Pick from contacts
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** An item's quantity: plain for one, gold for 2+ as a cue it may need splitting. */
+function QtyBadge({ qty, testId }: { qty: number; testId?: string }) {
+  const multi = qty > 1;
+  return (
+    <span data-testid={testId}
+      className={`inline-flex items-center justify-center min-w-7 h-6 px-1.5 rounded-md text-xs font-semibold tabular-nums shrink-0 ${
+        multi
+          ? "border-2 border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-100"
+          : "text-muted-foreground"
+      }`}
+      aria-label={`Quantity ${qty}`}>
+      {qty}×
+    </span>
   );
 }

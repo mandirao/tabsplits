@@ -31,7 +31,22 @@ interface DinersStepProps {
 /** Suggestions shrink as the tab fills up, so the two cards trade space. */
 const suggestionCount = (onTabCount: number) => Math.min(12, Math.max(4, 13 - onTabCount));
 
-const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
+export const contactsSupported = typeof navigator !== "undefined" && "contacts" in navigator && "ContactsManager" in window;
+
+/** Opens the phone's contact picker; resolves to the picked people (empty if cancelled). */
+export async function pickContacts(): Promise<Array<{ name: string; phone?: string }>> {
+  try {
+    const contacts: Array<{ name?: string[]; tel?: string[] }> =
+      await (navigator as any).contacts.select(["name", "tel"], { multiple: true }) ?? [];
+    return contacts.flatMap(c => {
+      const name = c.name?.[0]?.trim();
+      return name ? [{ name, phone: c.tel?.[0] || undefined }] : [];
+    });
+  } catch (e: any) {
+    if (e?.name === "AbortError") return [];
+    throw e;
+  }
+}
 
 export function describeHistory(p: RankedPerson): string {
   if (!p.tabCount) return "Not on a tab yet";
@@ -275,18 +290,11 @@ function NewDinerSheet({ open, onClose, prefill, adding, onAddNew, available, on
   };
 
   const pickContact = async () => {
-    let contacts: Array<{ name?: string[]; tel?: string[] }> = [];
-    try {
-      contacts = await (navigator as any).contacts.select(["name", "tel"], { multiple: true }) ?? [];
-    } catch (e: any) {
-      if (e?.name !== "AbortError") onError();
-      return;
-    }
+    let contacts: Awaited<ReturnType<typeof pickContacts>>;
+    try { contacts = await pickContacts(); } catch { onError(); return; }
     for (const c of contacts) {
-      const n = c.name?.[0]?.trim();
-      if (!n) continue;
-      try { await onAddNew(n, c.tel?.[0] || undefined); } catch { return; } // the caller already showed a toast
-      setAdded(a => [...a, n]);
+      try { await onAddNew(c.name, c.phone); } catch { return; } // the caller already showed a toast
+      setAdded(a => [...a, c.name]);
     }
   };
 
