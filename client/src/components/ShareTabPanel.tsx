@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { getInitials } from "@/lib/categories";
-import { Check, Copy, Loader2, MessageSquare, Plus, QrCode, Share2, X } from "lucide-react";
+import { Check, Copy, Loader2, MessageSquare, Plus, Share2, X } from "lucide-react";
 import type { Person } from "@shared/schema";
 import { groupMessage, personalMessage, personalShareUrl, smsHref, type SharePayer } from "@shared/shareLinks";
 
@@ -18,12 +18,12 @@ const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 
 /**
  * Sharing a tab, used by the wizard's last step and the receipt page's Share
- * sheet so the two can't drift apart. Leads with one message for the whole
- * table (a new group text, or the share sheet for an existing chat), then a
- * personal text per diner with their amount and their own link.
+ * sheet so the two can't drift apart. The QR code leads (the table scans it);
+ * texting is below: one message to everyone (a new group text or any app),
+ * or each person their own total and link.
  */
 export default function ShareTabPanel({
-  receiptId, shareToken, generating, error, onRetry, restaurantName, people, totals, payer, selfPersonId, topSlot,
+  receiptId, shareToken, generating, error, onRetry, restaurantName, people, totals, payer, selfPersonId, payerSlot,
 }: {
   receiptId: string;
   shareToken: string | null;
@@ -37,12 +37,11 @@ export default function ShareTabPanel({
   payer: (SharePayer & { id: string }) | null;
   /** The signed-in organizer: never texted, and left out of "everyone". */
   selfPersonId: string | null;
-  /** Shown above the share options (the wizard puts "Paid by" here). */
-  topSlot?: React.ReactNode;
+  /** Shown under the QR code (the wizard puts "Paid by" here). */
+  payerSlot?: React.ReactNode;
 }) {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
-  const [showQr, setShowQr] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState("");
   const [phoneFor, setPhoneFor] = useState<string | null>(null);
   const [phoneInput, setPhoneInput] = useState("");
@@ -60,7 +59,6 @@ export default function ShareTabPanel({
   // Who gets texted: everyone at the table but you.
   const others = people.filter(p => p.id !== selfPersonId);
   const withPhone = others.filter(p => p.phone);
-  const withoutPhone = others.filter(p => !p.phone);
   // Personal texts go to those who owe, never to you.
   const personalRecipients = owing.filter(p => p.id !== selfPersonId);
 
@@ -86,10 +84,7 @@ export default function ShareTabPanel({
   };
 
   const textPerson = (person: { id: string; name: string }, phone: string) => {
-    const msg = personalMessage({
-      name: person.name, restaurantName, amount: amountFor(person.id), payer,
-      url: personalShareUrl(shareUrl, person.id),
-    });
+    const msg = personalMessage({ restaurantName, amount: amountFor(person.id), url: personalShareUrl(shareUrl, person.id) });
     window.location.href = smsHref([phone], msg, isIOS());
   };
 
@@ -136,39 +131,35 @@ export default function ShareTabPanel({
     );
   }
 
-  const names = (list: Array<{ name: string }>) => {
-    const n = list.map(p => firstName(p.name));
-    return n.length <= 2 ? n.join(" and ") : `${n.slice(0, 2).join(", ")} and ${n.length - 2} more`;
-  };
-
   return (
     <div className="space-y-4" data-testid="panel-share-tab">
-      {topSlot}
+      {/* The table scans this: the quickest way in, no numbers needed */}
+      <div className="flex flex-col items-center gap-2 pt-1">
+        <div className="p-3 bg-white rounded-xl">
+          {qrDataUrl
+            ? <img src={qrDataUrl} alt="QR code for this tab" className="w-48 h-48" data-testid="img-share-qr" />
+            : <div className="w-48 h-48" />}
+        </div>
+        <button type="button" onClick={copyLink} className="text-sm font-medium text-link flex items-center gap-1.5" data-testid="button-copy-link">
+          {copied ? <><Check className="h-4 w-4" />Link copied</> : <><Copy className="h-4 w-4" />Copy link</>}
+        </button>
+      </div>
 
-      {/* The whole table at once */}
-      <Card>
-        <CardContent className="p-4 space-y-2">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Send to the table</p>
-          <Button className="w-full h-11" onClick={textEveryone} disabled={withPhone.length === 0} data-testid="button-text-everyone">
-            <MessageSquare className="h-4 w-4 mr-2" /> Text everyone
-          </Button>
-          <p className="text-xs text-muted-foreground" data-testid="text-group-recipients">
-            {withPhone.length === 0
-              ? "Add phone numbers below to start a group text."
-              : `Starts a group text with ${names(withPhone)}, listing what each person owes.`}
-            {withPhone.length > 0 && withoutPhone.length > 0 && ` No number yet for ${names(withoutPhone)}.`}
-          </p>
-          <Button variant="outline" className="w-full" onClick={shareElsewhere} data-testid="button-share-elsewhere">
-            <Share2 className="h-4 w-4 mr-2" /> Share to a chat or app…
-          </Button>
-        </CardContent>
-      </Card>
+      {payerSlot}
 
-      {/* One person at a time: their amount and their own link */}
-      {personalRecipients.length > 0 && (
+      {/* Texting: everyone at once, then each person their own total */}
+      {others.length > 0 && (
         <Card>
           <CardContent className="p-4 space-y-2">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Or text each person their share</p>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Send to diners</p>
+            <div className="grid grid-cols-2 gap-2 pb-1">
+              <Button onClick={textEveryone} disabled={withPhone.length === 0} data-testid="button-text-everyone">
+                <MessageSquare className="h-4 w-4 mr-2" /> Text everyone
+              </Button>
+              <Button variant="outline" onClick={shareElsewhere} data-testid="button-share-elsewhere">
+                <Share2 className="h-4 w-4 mr-2" /> Share to app
+              </Button>
+            </div>
             {personalRecipients.map(person => {
               const adding = phoneFor === person.id;
               const avatar = (
@@ -223,23 +214,6 @@ export default function ShareTabPanel({
         </Card>
       )}
 
-      {/* In person: a QR code to scan, or the plain link */}
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" onClick={() => setShowQr(s => !s)} aria-expanded={showQr} data-testid="button-toggle-qr">
-          <QrCode className="h-4 w-4 mr-2" /> {showQr ? "Hide QR code" : "QR code"}
-        </Button>
-        <Button variant="outline" onClick={copyLink} data-testid="button-copy-link">
-          {copied ? <><Check className="h-4 w-4 mr-2 text-green-500" />Copied!</> : <><Copy className="h-4 w-4 mr-2" />Copy link</>}
-        </Button>
-      </div>
-      {showQr && qrDataUrl && (
-        <div className="flex flex-col items-center gap-2">
-          <div className="p-3 bg-white rounded-xl">
-            <img src={qrDataUrl} alt="QR code for this tab" className="w-48 h-48" data-testid="img-share-qr" />
-          </div>
-          <p className="text-xs text-muted-foreground text-center">Diners scan this to see their share</p>
-        </div>
-      )}
     </div>
   );
 }
