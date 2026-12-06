@@ -819,11 +819,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             )}
           </div>
         </div>
-        <div className="h-1.5 bg-muted rounded-full overflow-hidden">
-          <div className="h-full bg-primary rounded-full transition-all duration-500" style={{ width: `${((step + 1) / 9) * 100}%` }} />
-        </div>
-        {/* Step pills: no scrollbar; a fade + chevron on the clipped edge hints there's more */}
-        <div className="relative mt-2">
+        {/* Step pills double as the progress indicator: no scrollbar; a fade + chevron on the clipped edge hints there's more */}
+        <div className="relative">
           <div
             ref={pillScrollerRef}
             onScroll={updatePillOverflow}
