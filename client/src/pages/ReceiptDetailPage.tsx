@@ -18,7 +18,7 @@ import { loadScanFacts } from "@/lib/scanFacts";
 import { firstNameOnly } from "@/lib/receiptSummary";
 import BottomSheet from "@/components/BottomSheet";
 import PersonChip from "@/components/PersonChip";
-import { ArrowLeft, Users, Share2, QrCode, MessageSquare, Pencil, Trash2, Plus, AlertTriangle, X, Image as ImageIcon, Copy, Check, PieChart, RefreshCw, Sparkles, Wand2, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowLeft, ChevronLeft, Eye, Users, Share2, QrCode, MessageSquare, Pencil, Trash2, Plus, AlertTriangle, X, Image as ImageIcon, Copy, Check, PieChart, RefreshCw, Sparkles, Wand2, ChevronDown, ChevronUp } from "lucide-react";
 import logoUrl from "@assets/icon-1024_1775014486817.png";
 import {
   AlertDialog,
@@ -1088,39 +1088,41 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
 
   return (
     <div className="flex flex-col h-screen bg-background">
-      <header className="flex-shrink-0 px-3 py-2 border-b bg-card">
-        <div className="flex items-center gap-1">
-          <img src={logoUrl} alt="Tab Splits" className="h-5 w-5 rounded-md flex-shrink-0" />
-          <Button 
-            size="icon" 
-            variant="ghost" 
+      <header className="flex-shrink-0 px-4 pt-2 pb-3 border-b bg-card">
+        {/* Back is named for where it goes (Home is "Tab Splits"); the view toggle sits opposite */}
+        <div className="flex items-center justify-between gap-2 -ml-1.5">
+          <button
             onClick={() => setLocation("/")}
+            className="flex items-center gap-1 pl-0.5 pr-2 h-8 rounded-md text-sm font-medium text-muted-foreground hover-elevate active-elevate-2"
             data-testid="button-back"
           >
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
-          <button
-            className="flex-1 text-left text-lg font-bold px-2 py-0.5 rounded-md border border-transparent bg-transparent cursor-text transition-colors hover:border-border focus:outline-none focus-visible:ring-2 focus-visible:ring-ring truncate"
-            onClick={() => {
-              setNameInput(receipt.restaurantName || "");
-              setEditingName(true);
-            }}
-            data-testid="button-edit-name"
-          >
-            {receipt.restaurantName || "Receipt"}
+            <ChevronLeft className="h-4 w-4" />
+            <img src={logoUrl} alt="" className="h-4 w-4 rounded" />
+            Tab Splits
           </button>
-          <div className="flex gap-0.5 flex-shrink-0 items-center">
+          <div className="flex items-center gap-1 flex-shrink-0 -mr-1.5">
             <ThemeToggle />
-            <button
-              onClick={() => setLocation(`/receipt/${receiptId}/view`)}
-              className="flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-md hover-elevate active-elevate-2"
-              data-testid="button-view-summary"
-            >
-              <PieChart className="h-4 w-4" />
-              <span className="text-[9px] text-muted-foreground leading-none">Summary</span>
-            </button>
+            {/* Pairs with "Edit tab" on the finished view: same tab, two modes */}
+            <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setLocation(`/receipt/${receiptId}/view`)}
+              data-testid="button-view-summary">
+              <Eye className="h-3.5 w-3.5" /> View tab
+            </Button>
           </div>
         </div>
+        <button
+          className="mt-1 max-w-full flex items-center gap-1.5 text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group"
+          onClick={() => {
+            setNameInput(receipt.restaurantName || "");
+            setEditingName(true);
+          }}
+          data-testid="button-edit-name"
+        >
+          <h1 className="text-xl font-bold leading-tight truncate">
+            <span className="font-normal text-muted-foreground">Split </span>
+            {receipt.restaurantName || "Receipt"}
+          </h1>
+          <Pencil className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+        </button>
       </header>
 
       {/* Validation Warning Banner */}
