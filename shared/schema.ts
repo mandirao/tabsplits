@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, numeric, integer, jsonb, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, numeric, integer, jsonb, timestamp, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -42,6 +42,9 @@ export const receiptItems = pgTable("receipt_items", {
   assignedTo: jsonb("assigned_to").$type<string[]>().default([]),
   assignedQuantities: jsonb("assigned_quantities").$type<Record<string, number>>().default({}),
   category: text("category"),
+  // For the whole table (a bottle of wine, a pitcher, a platter): split among
+  // everyone automatically, whatever the dining format.
+  shared: boolean("shared").notNull().default(false),
 });
 
 export const people = pgTable("people", {
@@ -108,6 +111,7 @@ export const updateReceiptItemSchema = z.object({
   assignedTo: z.array(z.string()).optional(),
   assignedQuantities: z.record(z.string(), z.number()).optional(),
   category: z.enum(["appetizer", "meal", "drink", "dessert", "other"]).nullable().optional(),
+  shared: z.boolean().optional(),
 }).strict();
 
 export const updatePersonSchema = z.object({

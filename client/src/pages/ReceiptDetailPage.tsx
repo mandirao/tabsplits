@@ -380,7 +380,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [selectedPeople, setSelectedPeople] = useState<string[]>([]);
   const [assignedQuantities, setAssignedQuantities] = useState<Record<string, number>>({});
-  const [editItemData, setEditItemData] = useState<{ name: string; quantity: number; price: string; category?: string | null }>({ name: "", quantity: 1, price: "", category: null });
+  const [editItemData, setEditItemData] = useState<{ name: string; quantity: number; price: string; category?: string | null; shared?: boolean }>({ name: "", quantity: 1, price: "", category: null });
   const [itemToDelete, setItemToDelete] = useState<string | null>(null);
   const [shareBottomSheetOpen, setShareBottomSheetOpen] = useState(false);
   const [totalsSheetOpen, setTotalsSheetOpen] = useState(false);
@@ -849,6 +849,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         quantity: item.quantity || 1,
         price: item.price,
         category: item.category ?? null,
+        shared: !!item.shared,
       });
       setEditBottomSheetOpen(true);
     }
