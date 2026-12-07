@@ -51,7 +51,7 @@ import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 
-const STEP_LABELS = ["Scan receipt", "Verify item details", "Add diners", "Choose meal format", "Assign items", "Choose tip amount", "Review diner totals", "Share the tab"];
+const STEP_LABELS = ["Scan receipt", "Check the items", "Add diners", "Choose meal format", "Assign items", "Choose tip amount", "Review diner totals", "Share the tab"];
 const STEP_PILLS = ["Scan", "Items", "Diners", "Format", "Assign", "Tip", "Review", "Share"];
 const STEP_SUBTITLES = [
   "Take or upload a photo of your receipt",
@@ -822,6 +822,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     return false;
   })();
 
+  // Items step: the button says whether the scan checks out against the receipt.
+  const itemsSubtotal = parseFloat(receipt?.subtotal ?? "0") || 0;
+  const itemsCheck: "match" | "off" | null = step !== 1 || items.length === 0 || itemsSubtotal <= 0
+    ? null : reconcileItems(items, itemsSubtotal).matches ? "match" : "off";
+
   if (!open) return null;
 
   // ─── Derived data for steps ───────────────────────────────────────────────
@@ -1541,7 +1546,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               ? <Loader2 className="h-4 w-4 animate-spin" />
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
-                : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
+                : step === 1 && itemsCheck === "match"
+                  ? <><Check className="h-4 w-4 mr-2" />Looks right</>
+                  : step === 1 && itemsCheck === "off"
+                    ? <>Continue anyway <ArrowRight className="h-4 w-4 ml-2" /></>
+                    : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
         )}
         {step === LAST_STEP && (
@@ -1993,7 +2002,13 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
         ) : recon.matches ? (
           <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400">
             <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
-            <span className="flex-1 font-medium">Items match the receipt subtotal</span>
+            <span className="flex-1 font-medium min-w-0 truncate" data-testid="text-items-summary">
+              {(() => {
+                const count = items.length;
+                const types = isCategorizing ? 0 : new Set(items.map(i => i.category).filter(Boolean)).size;
+                return `${count} item${count === 1 ? "" : "s"}${types > 1 ? `, ${types} types` : ""} · match the subtotal`;
+              })()}
+            </span>
             <span className="font-semibold tabular-nums">${sub.toFixed(2)}</span>
           </div>
         ) : (
