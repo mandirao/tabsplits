@@ -8,7 +8,6 @@ import { ipRateLimit, userRateLimit } from "./rateLimit";
 import { sql, gte, isNotNull } from "drizzle-orm";
 import { users as usersTable, receipts as receiptsTable } from "../shared/schema";
 import { 
-  insertReceiptSchema, 
   insertReceiptItemSchema, 
   insertPersonSchema,
   insertPaymentSchema,
@@ -17,6 +16,9 @@ import {
   updatePersonSchema,
   registerSchema,
   loginSchema,
+  createReceiptSchema,
+  MAX_PASSWORD_LENGTH,
+  MAX_ITEMS_PER_RECEIPT,
   type Receipt,
   type Person,
 } from "../shared/schema";
@@ -25,6 +27,7 @@ import { z, ZodError } from "zod";
 import OpenAI from "openai";
 import { registerObjectStorageRoutes } from "./objectStorage";
 import { canAttachImageUrl } from "./objectAccess";
+import { getAppBaseUrl, hashResetToken } from "./requestSecurity";
 import { replaceReceiptContentsSchema } from "./receiptWrites";
 import { reconcileItems } from "../shared/splitMath";
 import { RECEIPT_SCAN_PROMPT, normalizeScanResult } from "./receiptScan";
@@ -56,6 +59,39 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
     return res.status(403).json({ message: "Forbidden" });
   }
   next();
+}
+
+// ─── Error responses ──────────────────────────────────────────────────────────
+
+const GENERIC_ERROR = "Something went wrong. Please try again.";
+
+// Unexpected failures are logged here and answered with a generic message, so
+// database or provider error text never reaches the browser.
+function serverError(res: Response, error: unknown, message = GENERIC_ERROR) {
+  console.error(error);
+  res.status(500).json({ message });
+}
+
+// Invalid input gets zod's readable explanation; anything else is a server error.
+function badRequestOr500(res: Response, error: unknown) {
+  if (error instanceof ZodError) {
+    return badRequestOr500(res, error);
+  }
+  serverError(res, error);
+}
+
+// Signing in starts a fresh session (new cookie ID), so a session ID planted
+// before login can't be used to ride along afterwards (session fixation).
+function startSession(req: Request, user: { id: string; email: string; name: string }): Promise<void> {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate(err => {
+      if (err) return reject(err);
+      req.session.userId = user.id;
+      req.session.userEmail = user.email;
+      req.session.userName = user.name;
+      req.session.save(saveErr => (saveErr ? reject(saveErr) : resolve()));
+    });
+  });
 }
 
 // ─── Ownership helpers ────────────────────────────────────────────────────────
@@ -119,15 +155,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const passwordHash = await bcrypt.hash(password, 12);
       const user = await storage.createUser(email.toLowerCase(), passwordHash, name);
-      req.session.userId = user.id;
-      req.session.userEmail = user.email;
-      req.session.userName = user.name;
+      await startSession(req, user);
       res.status(201).json({ id: user.id, email: user.email, name: user.name });
-    } catch (error: any) {
-      if (error.name === "ZodError") {
-        return res.status(400).json({ message: fromError(error).toString() });
-      }
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -142,15 +173,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!valid) {
         return res.status(401).json({ message: "Invalid email or password" });
       }
-      req.session.userId = user.id;
-      req.session.userEmail = user.email;
-      req.session.userName = user.name;
+      await startSession(req, user);
       res.json({ id: user.id, email: user.email, name: user.name });
-    } catch (error: any) {
-      if (error.name === "ZodError") {
-        return res.status(400).json({ message: fromError(error).toString() });
-      }
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -176,14 +202,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const token = randomBytes(32).toString("hex");
       const expiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-      await storage.setUserResetToken(user.id, token, expiry);
+      await storage.setUserResetToken(user.id, hashResetToken(token), expiry);
 
-      // Determine the base URL from the request so the link works in both
-      // dev and production without hardcoding a domain.
-      const protocol = req.headers["x-forwarded-proto"] ?? req.protocol ?? "https";
-      const host = req.headers["x-forwarded-host"] ?? req.headers.host;
-      const baseUrl = `${protocol}://${host}`;
-      const resetUrl = `${baseUrl}/reset-password?token=${token}`;
+      // Configured origin, never the request's Host header (see getAppBaseUrl).
+      const resetUrl = `${getAppBaseUrl(process.env, req.headers.host)}/reset-password?token=${token}`;
 
       try {
         const { client, fromEmail } = await getResendClient();
@@ -215,8 +237,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       res.json({ message: NEUTRAL_MESSAGE });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -229,7 +251,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (password.length < 8) {
         return res.status(400).json({ message: "Password must be at least 8 characters" });
       }
-      const user = await storage.getUserByResetToken(token);
+      if (password.length > MAX_PASSWORD_LENGTH) {
+        return res.status(400).json({ message: `Password must be at most ${MAX_PASSWORD_LENGTH} characters` });
+      }
+      const user = await storage.getUserByResetToken(hashResetToken(token));
       if (!user || !user.resetTokenExpiry) {
         return res.status(400).json({ message: "Invalid or expired reset link" });
       }
@@ -238,9 +263,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const passwordHash = await bcrypt.hash(password, 12);
       await storage.updateUserPassword(user.id, passwordHash);
+      // Whoever knew the old password is signed out everywhere.
+      await storage.deleteUserSessions(user.id);
       res.json({ message: "Password updated successfully" });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -256,8 +283,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const items = await storage.getReceiptItems(receipt.id);
       const receiptPeople = await storage.getReceiptPeople(receipt.id);
       
+      // The payer is usually on the tab; otherwise only the receipt owner's own
+      // diner record may be shown, never someone else's.
+      const payerFallback = receipt.paidById && !receiptPeople.some(p => p.id === receipt.paidById)
+        ? await storage.getPerson(receipt.paidById)
+        : undefined;
       const paidByPerson = receipt.paidById
-        ? receiptPeople.find(p => p.id === receipt.paidById) ?? await storage.getPerson(receipt.paidById)
+        ? receiptPeople.find(p => p.id === receipt.paidById)
+          ?? (payerFallback && payerFallback.userId === receipt.userId ? payerFallback : null)
         : null;
       
       const assignedPersonIds = new Set<string>();
@@ -285,7 +318,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           : receipt.imageUrl,
         paidById: receipt.paidById,
         paidByName: paidByPerson?.name || null,
-        paidByVenmo: (paidByPerson as any)?.venmoUsername || null,
+        paidByVenmo: paidByPerson?.venmoUsername || null,
       };
       
       // Lets the shared page say so when items don't add up to the subtotal (or
@@ -296,8 +329,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       res.json({ receipt: redactedReceipt, items, people: redactedPeople, status });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -337,15 +370,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const data = JSON.parse(jsonMatch[0]);
 
       res.json(normalizeScanResult(data));
-    } catch (error: any) {
-      console.error("Vision API Error:", error);
-      res.status(500).json({ message: error.message || "Failed to scan receipt" });
+    } catch (error) {
+      serverError(res, error, "Couldn't read that receipt. Try another photo, or enter the items yourself.");
     }
   });
 
   // ─── AI categorize items ───────────────────────────────────────────────────
 
-  app.post("/api/receipts/:id/categorize", requireAuth, async (req, res) => {
+  app.post("/api/receipts/:id/categorize", requireAuth, userRateLimit(60, 60 * 60 * 1000, "Too many requests. Please try again in a little while."), async (req, res) => {
     try {
       const owned = await getOwnedReceipt(req.params.id, req.session.userId!, res);
       if (!owned) return;
@@ -383,7 +415,7 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
 
       const content = completion.choices[0]?.message?.content || "";
       const jsonMatch = content.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) return res.status(500).json({ message: "Failed to parse AI response" });
+      if (!jsonMatch) return serverError(res, new Error("Categorize: no JSON in model response"), "Couldn't sort the items into categories. Please try again.");
 
       const results: Record<string, unknown> = JSON.parse(jsonMatch[0]);
       const validCategories = ["appetizer", "meal", "drink", "dessert", "other"];
@@ -400,9 +432,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       );
 
       res.json(updatedItems);
-    } catch (error: any) {
-      console.error("Categorize error:", error.message);
-      res.status(500).json({ message: error.message || "Failed to categorize items" });
+    } catch (error) {
+      serverError(res, error, "Couldn't sort the items into categories. Please try again.");
     }
   });
 
@@ -410,7 +441,7 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
 
   app.post("/api/receipts", requireAuth, async (req, res) => {
     try {
-      const validatedData = insertReceiptSchema.parse({
+      const validatedData = createReceiptSchema.parse({
         ...req.body,
         userId: req.session.userId,
       });
@@ -419,8 +450,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       }
       const receipt = await storage.createReceipt(validatedData);
       res.json(receipt);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -428,8 +459,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     try {
       const receipts = await storage.getAllReceipts(req.session.userId!);
       res.json(receipts);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -438,8 +469,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       const receipt = await getOwnedReceipt(req.params.id, req.session.userId!, res);
       if (!receipt) return;
       res.json(receipt);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -451,14 +482,21 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!canAttachImageUrl(validatedData.imageUrl, req.session.userId!, owned.imageUrl)) {
         return res.status(400).json({ message: "Invalid receipt image" });
       }
+      // The payer must be one of your own diners (the share page shows their name and Venmo).
+      if (validatedData.paidById && validatedData.paidById !== owned.paidById) {
+        const payer = await storage.getPerson(validatedData.paidById);
+        if (!payer || payer.userId !== req.session.userId) {
+          return res.status(400).json({ message: "Invalid payer" });
+        }
+      }
       // Wizard progress only moves forward, and the first finish is the one kept.
       if (validatedData.wizardStep != null && validatedData.wizardStep <= (owned.wizardStep ?? -1)) delete validatedData.wizardStep;
       if (validatedData.wizardCompletedAt && owned.wizardCompletedAt) delete validatedData.wizardCompletedAt;
       if (Object.keys(validatedData).length === 0) return res.json(owned);
       const receipt = await storage.updateReceipt(req.params.id, validatedData);
       res.json(receipt);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -468,8 +506,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       await storage.deleteReceipt(req.params.id);
       res.status(204).send();
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -483,10 +521,13 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
         ...req.body,
         receiptId: req.params.receiptId
       });
+      if ((await storage.countReceiptItems(req.params.receiptId)) >= MAX_ITEMS_PER_RECEIPT) {
+        return res.status(400).json({ message: `A receipt can have at most ${MAX_ITEMS_PER_RECEIPT} items` });
+      }
       const item = await storage.createReceiptItem(validatedData);
       res.json(item);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -496,8 +537,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       const items = await storage.getReceiptItems(req.params.receiptId);
       res.json(items);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -510,8 +551,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       const validatedData = updateReceiptItemSchema.parse(req.body);
       const updated = await storage.updateReceiptItem(req.params.id, validatedData);
       res.json(updated);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -523,8 +564,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       await storage.deleteReceiptItem(req.params.id);
       res.status(204).send();
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -541,7 +582,7 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       }
       const result = await storage.replaceReceiptContents(req.params.id, req.session.userId!, parsed.data);
       res.json(result);
-    } catch (error: any) {
+    } catch (error) {
       console.error("Replace receipt contents failed:", error);
       res.status(500).json({ message: "Couldn't save the re-scanned items. Your receipt wasn't changed." });
     }
@@ -553,8 +594,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       await storage.clearReceiptItems(req.params.id);
       res.status(204).send();
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -568,8 +609,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       });
       const person = await storage.createPerson(validatedData);
       res.json(person);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -577,8 +618,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
   app.get("/api/me/person", requireAuth, async (req, res) => {
     try {
       res.json(await storage.getSelfPerson(req.session.userId!));
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -586,8 +627,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     try {
       const allPeople = await storage.getAllPeople(req.session.userId!);
       res.json(allPeople);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -595,8 +636,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
     try {
       const regulars = await storage.getRegulars(req.session.userId!);
       res.json(regulars);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -607,8 +648,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       const validatedData = updatePersonSchema.parse(req.body);
       const person = await storage.updatePerson(req.params.id, validatedData);
       res.json(person);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -618,8 +659,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       const result = await storage.deletePerson(req.params.id);
       res.json({ result });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -635,8 +676,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!into) return;
       await storage.mergePeople(req.session.userId!, from.id, into.id);
       res.json({ result: "merged" });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -648,8 +689,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       const people = await storage.getReceiptPeople(req.params.id);
       res.json(people);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -663,8 +704,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!person) return;
       const receiptPerson = await storage.addPersonToReceipt(req.params.id, personId);
       res.json(receiptPerson);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -677,8 +718,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       const found = await storage.setPaidBack(req.params.id, req.params.personId, paidBack);
       if (!found) return res.status(404).json({ message: "That person isn't on this tab" });
       res.json({ paidBack });
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -688,8 +729,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       await storage.removePersonFromReceipt(req.params.id, req.params.personId);
       res.status(204).send();
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -702,8 +743,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       const receipt = await storage.generateShareToken(req.params.id);
       if (!receipt) return res.status(404).json({ message: "Receipt not found" });
       res.json({ shareToken: receipt.shareToken });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -717,10 +758,12 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
         ...req.body,
         receiptId: req.params.receiptId
       });
+      const person = await getOwnedPerson(validatedData.personId, req.session.userId!, res);
+      if (!person) return;
       const payment = await storage.createPayment(validatedData);
       res.json(payment);
-    } catch (error: any) {
-      res.status(400).json({ message: fromError(error).toString() });
+    } catch (error) {
+      badRequestOr500(res, error);
     }
   });
 
@@ -730,8 +773,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       const payments = await storage.getPayments(req.params.receiptId);
       res.json(payments);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -743,8 +786,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       await storage.deletePayment(req.params.id);
       res.status(204).send();
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -754,8 +797,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
       if (!owned) return;
       const settlement = await storage.calculateSettlement(req.params.receiptId);
       res.json(settlement);
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
@@ -821,8 +864,8 @@ Return ONLY a JSON object mapping each ID to its category and shared flag: {"id1
         activeAdminsThisWeek: Number((activeAdmins.rows[0] as any)?.count ?? 0),
         dailyTrend: dailyTrend.rows,
       });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
+    } catch (error) {
+      serverError(res, error);
     }
   });
 
