@@ -114,7 +114,14 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
               ))}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2 mt-4">
+        </CardContent>
+      </Card>
+
+      {/* Every way to add someone, in one place: new, from all saved, or a regular in one tap */}
+      <Card>
+        <CardContent className="p-4">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Add diners</p>
+          <div className="grid grid-cols-2 gap-2">
             <Button variant="outline" onClick={() => openNew()} data-testid="button-add-new-person">
               <UserPlus className="h-4 w-4 mr-2" /> New diner
             </Button>
@@ -122,15 +129,8 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
               <Users className="h-4 w-4 mr-2" /> All diners
             </Button>
           </div>
-        </CardContent>
-      </Card>
-
-      {suggestions.length > 0 && (
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Your regulars</p>
-            <p className="text-xs text-muted-foreground mb-3">Most often on your recent tabs</p>
-            <div className="flex flex-wrap gap-2">
+          {suggestions.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-3" data-testid="container-regulars">
               {suggestions.map(person => (
                 <button key={person.id} type="button" onClick={() => add(person.id)} disabled={busyIds.has(person.id)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm hover-elevate active-elevate-2 disabled:opacity-50"
@@ -140,14 +140,9 @@ export default function DinersStep({ onTab, allPeople, adding, onAddNew, onAddEx
                 </button>
               ))}
             </div>
-            {available.length > suggestions.length && (
-              <Button variant="ghost" size="sm" className="mt-3 -ml-2 text-link" onClick={() => setFindOpen(true)} data-testid="button-see-all-diners">
-                See all {allPeople.length} saved diners
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-      )}
+          )}
+        </CardContent>
+      </Card>
 
       <AlertDialog open={!!confirmRemove} onOpenChange={o => { if (!o) setConfirmRemove(null); }}>
         <AlertDialogContent>
