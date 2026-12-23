@@ -47,6 +47,9 @@ import AddItemToPersonSheet from "@/components/AddItemToPersonSheet";
 import ReceiptSummaryTotalsRows from "@/components/ReceiptSummaryTotalsRows";
 import { initialAssignees, planFormat, startsWithEveryone, suggestFormat, type DiningFormat } from "@shared/diningFormat";
 import { addDinersToItem, bulkStart, itemsSharedByAll, walkGroup, walkOrder, walkPosition } from "@shared/assignFlow";
+import { useMismatchFinder } from "@/hooks/useMismatchFinder";
+import MismatchNote from "@/components/MismatchNote";
+import { totalsHint } from "@shared/findMismatch";
 import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -935,6 +938,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     receiptTip: scanFacts?.receiptTip, printedTotal: scanFacts?.printedTotal,
   });
   const billOk = billLooksRight(billCheck);
+  const itemsOffSubtotal = items.length > 0 && !reconcileItems(items, sub).matches;
   const lowTotalIds = findLowTotals(reviewTotals, peopleWithColors.map(p => p.id));
   const nextUnreviewedIdx = (() => {
     const n = peopleWithColors.length;
@@ -1101,6 +1105,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             receipt={receipt}
             onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
             isCategorizing={isCategorizing}
+            scanFacts={scanFacts}
           />
         )}
 
@@ -1374,6 +1379,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     {problemLines.map(line => <li key={line}>{line}</li>)}
                   </ul>
                 )}
+                {itemsOffSubtotal && (
+                  <button type="button" onClick={() => goToStep(1)} className="text-sm font-medium text-link" data-testid="button-review-find-mismatch">
+                    Items don't add up to the subtotal. Show me where
+                  </button>
+                )}
                 {unassignedItems.length > 0 && (
                   <div className="flex flex-wrap gap-1.5" data-testid="container-unassigned-items">
                     {unassignedItems.map(item => (
@@ -1572,7 +1582,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               {receipt && describeSubtotalMismatch(items, receipt.subtotal) && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300" data-testid="note-wizard-share-mismatch">
                   <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-                  <span>{describeSubtotalMismatch(items, receipt.subtotal)}</span>
+                  <span>
+                    {describeSubtotalMismatch(items, receipt.subtotal)}{" "}
+                    <button type="button" className="underline font-medium" onClick={() => goToStep(1)} data-testid="button-share-find-mismatch">Show me where</button>
+                  </span>
                 </div>
               )}
               <ShareTabPanel
@@ -2063,12 +2076,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
-function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing }: {
+function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing, scanFacts }: {
   receiptId: string;
   items: ReceiptItem[];
   receipt: Receipt | undefined;
   onEditItem: (item: ReceiptItem) => void;
   isCategorizing: boolean;
+  /** Set when the receipt was scanned in this session. */
+  scanFacts: ScanFacts | null;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -2115,6 +2130,32 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
 
   const gap = Math.abs(recon.difference);
 
+  // Off by something: read the photo again and mark the line that's behind it.
+  // Runs by itself once after a scan; otherwise from the button.
+  const finder = useMismatchFinder(receiptId, receipt, items);
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (autoChecked.current || !scanFacts || !finder.canCheck || finder.checked || sub <= 0) return;
+    autoChecked.current = true;
+    finder.check();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanFacts, finder.canCheck, finder.checked, sub]);
+
+  const hint = totalsHint(itemsTotal, sub, fees + (parseFloat(receipt?.tax ?? "0") || 0) + (scanFacts?.receiptTip ?? 0), scanFacts?.printedTotal);
+  const findingCount = finder.result?.findings.length ?? 0;
+  const finderStatus = finder.checking
+    ? "Checking the photo line by line…"
+    : findingCount > 0
+      ? finder.result!.explained
+        ? `Found it. ${findingCount === 1 ? "The line is" : "The lines are"} marked below.`
+        : `${findingCount === 1 ? "One line looks" : `${findingCount} lines look`} different on the receipt. Check ${findingCount === 1 ? "it" : "them"} below.`
+      : hint === "items-right"
+        ? "Your items agree with the receipt's printed total, so the subtotal was probably misread."
+        : [
+            finder.checked ? "A second read of the photo matched your items." : finder.failed ? "Couldn't check the photo." : null,
+            hint === "subtotal-right" ? "The subtotal agrees with the printed total, so look for an item that's off." : null,
+          ].filter(Boolean).join(" ") || null;
+
   return (
     <div className="px-4 pb-4 space-y-4">
       {/* Totals check: the one thing to confirm on this step, pinned at the top */}
@@ -2146,8 +2187,18 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
               <p className="text-xs text-amber-700 dark:text-amber-300 tabular-nums">
                 Items ${itemsTotal.toFixed(2)} · receipt subtotal ${sub.toFixed(2)}
               </p>
+              {finderStatus && (
+                <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-amber-900 dark:text-amber-100" aria-live="polite" data-testid="text-mismatch-status">
+                  {finder.checking && <Loader2 className="h-3 w-3 animate-spin flex-shrink-0" />}
+                  {finderStatus}
+                </p>
+              )}
             </div>
-            {recon.difference < 0 && !showAdd && (
+            {finder.canCheck && !finder.checked && !finder.checking ? (
+              <Button size="sm" className="flex-shrink-0 h-8" onClick={finder.check} data-testid="button-find-mismatch">
+                {finder.failed ? "Try again" : "Find it"}
+              </Button>
+            ) : recon.difference < 0 && !showAdd && !finder.checking && findingCount === 0 && (
               <Button size="sm" variant="outline" className="flex-shrink-0 h-8" onClick={openAddItem} data-testid="button-add-missing-item-top">
                 <Plus className="h-3.5 w-3.5 mr-1" /> Add item
               </Button>
@@ -2155,6 +2206,11 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
           </div>
         )}
       </div>
+
+      {/* Off lines that aren't one of the items below: the subtotal, or something the scan missed */}
+      {finder.otherFindings.map((f, i) => (
+        <MismatchNote key={`${f.kind}-${i}`} finding={f} onApply={finder.apply} disabled={finder.applying} />
+      ))}
 
       {/* Categorizing banner */}
       {isCategorizing && (
@@ -2172,7 +2228,8 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
         const CAT_ORDER_LOCAL = ["appetizer", "meal", "dessert", "other", "drink", "__none__"] as const;
 
         const renderItemRow = (item: ReceiptItem) => (
-          <div key={item.id} className="flex items-center">
+          <div key={item.id}>
+          <div className="flex items-center">
             {/* Name + price, edit pencil inline next to the title */}
             <div className="flex-1 min-w-0 px-4 py-3">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -2224,6 +2281,12 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          {finder.findingsFor(item.id).map((f, i) => (
+            <div key={i} className="px-4 pb-3">
+              <MismatchNote finding={f} onApply={finder.apply} disabled={finder.applying} />
+            </div>
+          ))}
           </div>
         );
 

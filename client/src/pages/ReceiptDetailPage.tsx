@@ -51,6 +51,8 @@ import ReceiptWizard from "@/components/ReceiptWizard";
 import { CAT_LABELS, CAT_LABELS_SHORT, CATEGORY_ORDER, getInitials, PERSON_COLORS } from "@/lib/categories";
 import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
 import { useToast } from "@/hooks/use-toast";
+import { useMismatchFinder } from "@/hooks/useMismatchFinder";
+import MismatchNote from "@/components/MismatchNote";
 import ShareTabPanel from "@/components/ShareTabPanel";
 import { useSelfPerson } from "@/hooks/useSelfPerson";
 
@@ -609,6 +611,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
   });
 
   // Fixes a misread subtotal: adopt the item total as the receipt subtotal.
+  const finder = useMismatchFinder(receiptId ?? null, receipt, items);
+
   const adoptItemsSubtotalMutation = useMutation({
     mutationFn: async (itemsTotal: number) => {
       return await apiRequest(`/api/receipts/${receiptId}`, "PATCH", {
@@ -1058,8 +1062,8 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
       displayPrice = getPersonItemShare(item, selectedTab);
     }
     return (
+      <div key={item.id}>
       <ReceiptItemRow
-        key={item.id}
         id={item.id}
         name={item.name}
         quantity={item.quantity || 1}
@@ -1072,6 +1076,12 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
         selected={bulkSelectedItems.has(item.id)}
         onBulkSelect={() => toggleBulkItem(item.id)}
       />
+      {!isPersonTabCtx && finder.findingsFor(item.id).map((f, i) => (
+        <div key={i} className="pb-3">
+          <MismatchNote finding={f} onApply={finder.apply} disabled={finder.applying} />
+        </div>
+      ))}
+      </div>
     );
   };
 
@@ -1710,7 +1720,7 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
       <BottomSheet
         open={totalsSheetOpen}
         onClose={() => setTotalsSheetOpen(false)}
-        title="Items don't match the receipt subtotal"
+        title={totalsMatch ? "Items match the receipt" : "Items don't match the receipt subtotal"}
       >
         <div className="p-4 space-y-4" data-testid="sheet-totals-mismatch">
           <p className="text-sm text-muted-foreground">
@@ -1723,10 +1733,30 @@ export default function ReceiptDetailPage({ params }: { params: { id: string } }
               <div className="flex justify-between font-medium text-amber-700 dark:text-amber-500"><span>Difference</span><span>${Math.abs(reconciliation.difference).toFixed(2)}</span></div>
             </div>
           )}
-          <p className="text-xs text-muted-foreground">
-            Usually a missed or misread item — compare against the receipt photo and edit or add items.
-            If the items are right and the subtotal was misread, use the items total instead.
-          </p>
+          {/* Which line it is, from a second read of the photo */}
+          {finder.canCheck && !finder.checked && (
+            <Button className="w-full" onClick={finder.check} disabled={finder.checking} data-testid="button-find-mismatch">
+              {finder.checking ? "Checking the photo line by line…" : finder.failed ? "Couldn't check the photo. Try again" : "Find it on the receipt"}
+            </Button>
+          )}
+          {finder.result && (
+            <div className="space-y-2" data-testid="list-mismatch-findings">
+              <p className="text-sm font-medium">
+                {finder.result.findings.length === 0
+                  ? "A second read of the photo matched your items."
+                  : finder.result.explained ? "Found it:" : "These look different on the receipt:"}
+              </p>
+              {finder.result.findings.map((f, i) => (
+                <MismatchNote key={i} finding={f} showName onApply={finder.apply} disabled={finder.applying} />
+              ))}
+            </div>
+          )}
+          {!totalsMatch && !finder.result?.findings.length && (
+            <p className="text-xs text-muted-foreground">
+              Usually a missed or misread item: compare against the receipt photo and edit or add items.
+              If the items are right and the subtotal was misread, use the items total instead.
+            </p>
+          )}
           <div className="flex flex-col gap-2">
             <Button
               variant="outline"

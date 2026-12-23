@@ -26,7 +26,7 @@ import OpenAI from "openai";
 import { registerObjectStorageRoutes } from "./objectStorage";
 import { canAttachImageUrl } from "./objectAccess";
 import { replaceReceiptContentsSchema } from "./receiptWrites";
-import { RECEIPT_SCAN_PROMPT, normalizeScanResult } from "./receiptScan";
+import { RECEIPT_SCAN_PROMPT, RECEIPT_REREAD_PROMPT, normalizeScanResult, normalizeReread } from "./receiptScan";
 import bcrypt from "bcrypt";
 
 const openai = new OpenAI({
@@ -343,6 +343,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ─── AI categorize items ───────────────────────────────────────────────────
+
+  // A second, independent read of the photo, for finding which line is behind a
+  // totals mismatch. The comparison itself is shared/findMismatch.ts.
+  app.post("/api/reread-receipt", requireAuth, userRateLimit(30, 60 * 60 * 1000, "You've checked a lot of receipts this hour. Try again later."), async (req, res) => {
+    const { image } = req.body;
+    if (typeof image !== "string" || !image) return res.status(400).json({ message: "No image provided" });
+    try {
+      const completion = await openai.chat.completions.create({
+        model: "gpt-4o",
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: RECEIPT_REREAD_PROMPT },
+            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}`, detail: "high" } },
+          ],
+        }],
+        max_tokens: 4000,
+      });
+      res.json(normalizeReread(JSON.parse(completion.choices[0]?.message?.content ?? "")));
+    } catch (error) {
+      console.error("Receipt reread failed:", error);
+      res.status(500).json({ message: "Couldn't read the photo again." });
+    }
+  });
 
   app.post("/api/receipts/:id/categorize", requireAuth, async (req, res) => {
     try {
