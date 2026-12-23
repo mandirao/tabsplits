@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planFormat, suggestFormat, type FormatItem } from "./diningFormat";
+import { initialAssignees, planFormat, suggestFormat, type FormatItem } from "./diningFormat";
 
 let n = 0;
 const item = (category: string | null, price: number, extra: Partial<FormatItem> = {}): FormatItem =>
@@ -43,7 +43,7 @@ test("no suggestion for a single diner or an unclear bill", () => {
   assert.equal(suggestFormat([item("meal", 20, { quantity: 2 }), item("appetizer", 12), item("drink", 8)], 5), null);
 });
 
-test("planFormat: shared-flagged items are split in every format, including Item by item", () => {
+test("planFormat: shared-flagged items start with everyone in every format, including Item by item", () => {
   const wine = item("drink", 60, { shared: true });
   const beer = item("drink", 8);
   const steak = item("meal", 40);
@@ -57,4 +57,22 @@ test("planFormat: shared-flagged items are split in every format, including Item
   const plan = planFormat(items, "courses");
   assert.deepEqual(plan.toAssign, { drink: 1, meal: 1 });
   assert.equal(plan.toAssignCount, 2);
+});
+
+test("initialAssignees: Family style starts food with everyone and drinks with no one", () => {
+  const diners = ["a", "b", "c"];
+  assert.deepEqual(initialAssignees(item("meal", 40), "family", diners), diners);
+  assert.deepEqual(initialAssignees(item("appetizer", 12), "family", diners), diners);
+  assert.deepEqual(initialAssignees(item("drink", 14), "family", diners), []);
+  assert.deepEqual(initialAssignees(item("drink", 60, { shared: true }), "family", diners), diners);
+});
+
+test("initialAssignees: Coursed leaves entrées blank, and no format means no one", () => {
+  assert.deepEqual(initialAssignees(item("meal", 40), "courses", ["a", "b"]), []);
+  assert.deepEqual(initialAssignees(item("dessert", 11), "courses", ["a", "b"]), ["a", "b"]);
+  assert.deepEqual(initialAssignees(item("meal", 40), null, ["a", "b"]), []);
+});
+
+test("initialAssignees: an existing assignment is never replaced by everyone", () => {
+  assert.deepEqual(initialAssignees({ ...item("meal", 40), assignedTo: ["b"] }, "family", ["a", "b"]), ["b"]);
 });

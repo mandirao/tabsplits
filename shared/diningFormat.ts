@@ -1,8 +1,9 @@
 /**
- * Dining formats decide which items the wizard splits among everyone up front,
- * leaving the rest for the organizer to assign. `planFormat` is the single
- * source of that rule: the Format step's preview and the Assign step's
- * auto-assign both use it, so what the preview promises is what happens.
+ * Dining formats decide which items start with everyone selected on the Assign
+ * step. The organizer still sees and confirms every item; nothing is assigned
+ * without them. `startsWithEveryone` is the single source of that rule: the
+ * Format step's preview and the Assign step both use it, so what the preview
+ * promises is what happens.
  */
 
 import { getItemLineTotal } from "./splitMath";
@@ -19,15 +20,15 @@ export interface FormatItem {
 }
 
 export interface FormatPlan {
-  /** Items split among everyone automatically. */
+  /** Items that start with everyone selected. */
   sharedIds: string[];
-  /** Items the organizer assigns one by one, counted by category ("__none__" = uncategorized). */
+  /** Items that start with no one selected, counted by category ("__none__" = uncategorized). */
   toAssign: Record<string, number>;
   toAssignCount: number;
 }
 
-/** Whether a format splits this item among everyone without asking. */
-export function isSplitAutomatically(item: FormatItem, format: DiningFormat): boolean {
+/** Whether this item starts with everyone selected in a format. */
+export function startsWithEveryone(item: FormatItem, format: DiningFormat): boolean {
   if (item.shared) return true;
   if (format === "family") return item.category !== "drink";
   if (format === "courses") return item.category === "appetizer" || item.category === "dessert" || item.category === "other";
@@ -39,7 +40,7 @@ export function planFormat(items: FormatItem[], format: DiningFormat): FormatPla
   const toAssign: Record<string, number> = {};
   let toAssignCount = 0;
   for (const item of items) {
-    if (isSplitAutomatically(item, format)) {
+    if (startsWithEveryone(item, format)) {
       sharedIds.push(item.id);
     } else {
       const key = item.category ?? "__none__";
@@ -48,6 +49,20 @@ export function planFormat(items: FormatItem[], format: DiningFormat): FormatPla
     }
   }
   return { sharedIds, toAssign, toAssignCount };
+}
+
+/**
+ * Who is selected when an item's assign sheet opens: whoever it's already
+ * assigned to, otherwise everyone or no one, depending on the format.
+ */
+export function initialAssignees(
+  item: FormatItem & { assignedTo?: unknown },
+  format: DiningFormat | null,
+  dinerIds: string[],
+): string[] {
+  const assigned = (item.assignedTo as string[] | null | undefined) ?? [];
+  if (assigned.length > 0) return assigned;
+  return format && startsWithEveryone(item, format) ? dinerIds : [];
 }
 
 export interface FormatSuggestion {
