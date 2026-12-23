@@ -18,7 +18,7 @@ Tab-Splits serves two different people with two distinct experiences. The organi
 
 1. **Scan** the receipt. GPT-4o vision reads the items, subtotal, tax, and any auto-gratuity.
 2. **Verify** what the AI read against the photo.
-3. **Assign** items. A meal-format preset (*Family Style*, *Coursed*, *Mixed Bag*) handles the shared plates, then a "Who had the…?" prompt goes item by item. Split equally, or *by share* when people had different amounts.
+3. **Assign** items. A meal-format preset (*Family Style*, *Coursed*, *Mixed Bag*) starts the shared plates with everyone selected, then a "Who had the…?" prompt goes through every item to confirm or adjust. Split equally, or *by share* when people had different amounts.
 4. **Tip, choose who paid, review, and share.** Check each diner's total, then send one link by QR code or text.
 
 **For each guest**
@@ -73,7 +73,7 @@ I've used Tab-Splits at Amuse-Bouche dinners since January 2026. Figures from my
 The commit history shows the product changing shape as it got used:
 
 - **From an editing screen to a guided flow.** Early versions were a single receipt screen. In April 2026 it became a step-by-step wizard, refined through May, so organizing a tab at the table means answering one question at a time.
-- **Meal formats.** *Family Style*, *Coursed*, and *Mixed Bag* presets do most of the assigning for typical group dinners, leaving only the genuinely individual items.
+- **Meal formats.** *Family Style*, *Coursed*, and *Mixed Bag* presets pre-select everyone on the shared plates, so most items on a typical group dinner are a one-tap confirm.
 - **Split by share.** Not every shared item is shared evenly, so items can be weighted per person.
 - **Receipt quirks.** Auto-gratuity and service charges go into the tip rather than being treated as a dish, and duplicate lines (`2x Lychee Martini` + `1x Lychee Martini`) are merged.
 
