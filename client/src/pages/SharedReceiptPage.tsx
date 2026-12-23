@@ -43,7 +43,7 @@ interface SharedReceiptPayload {
   receipt: RedactedReceipt;
   items: ReceiptItem[];
   people: RedactedPerson[];
-  status?: { itemsMatchSubtotal: boolean; allItemsAssigned: boolean };
+  status?: { allItemsAssigned: boolean };
 }
 
 /**
@@ -245,17 +245,13 @@ function SharedReceiptView({ params }: { params: { token: string } }) {
         </div>
       </header>
 
-      {data?.status && (!data.status.itemsMatchSubtotal || !data.status.allItemsAssigned) && (
+      {data?.status && !data.status.allItemsAssigned && (
         <div
           className="mx-4 mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
           data-testid="banner-bill-in-progress"
         >
           <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-          <span>
-            {!data.status.itemsMatchSubtotal
-              ? "The items on this tab don't add up exactly to the receipt subtotal, so individual amounts may not add up to the bill total."
-              : "Some items haven't been assigned yet, so amounts may change."}
-          </span>
+          <span>Some items haven't been assigned yet, so amounts may change.</span>
         </div>
       )}
 

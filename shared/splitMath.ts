@@ -183,8 +183,8 @@ export function reconcileItems(items: Pick<SplittableItem, "price">[], subtotal:
 /**
  * Plain-language warning when a receipt's items don't add up to its stored
  * subtotal, or null when they match (or there are no items yet). Advisory
- * only: the organizer can still share. Shown to the organizer and, in short
- * form, on the shared link, so a discrepancy is never silent.
+ * only: the organizer can still share. Shown only to the organizer; diners
+ * can't act on it, so the shared link leaves it out.
  */
 export function describeSubtotalMismatch(items: Pick<SplittableItem, "price">[], subtotal: string | number): string | null {
   if (items.length === 0) return null;
