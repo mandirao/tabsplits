@@ -18,7 +18,7 @@ Tab-Splits serves two different people with two distinct experiences. The organi
 
 1. **Scan** the receipt. GPT-4o vision reads the items, subtotal, tax, and any auto-gratuity.
 2. **Verify** what the AI read against the photo.
-3. **Assign** items. A meal-format preset (*Family Style*, *Coursed*, *Mixed Bag*) handles the shared plates, then a "Who had the…?" prompt goes item by item. Split equally, or *by share* when people had different amounts.
+3. **Assign** items. A meal-format preset (*Family Style*, *Coursed*, *Mixed Bag*) starts the shared plates with everyone selected, then a "Who had the…?" prompt goes through every item to confirm or adjust. Split equally, or *by share* when people had different amounts.
 4. **Tip, choose who paid, review, and share.** Check each diner's total, then send one link by QR code or text.
 
 **For each guest**
@@ -73,13 +73,13 @@ I've used Tab-Splits at Amuse-Bouche dinners since January 2026. Figures from my
 The commit history shows the product changing shape as it got used:
 
 - **From an editing screen to a guided flow.** Early versions were a single receipt screen. In April 2026 it became a step-by-step wizard, refined through May, so organizing a tab at the table means answering one question at a time.
-- **Meal formats.** *Family Style*, *Coursed*, and *Mixed Bag* presets do most of the assigning for typical group dinners, leaving only the genuinely individual items.
+- **Meal formats.** *Family Style*, *Coursed*, and *Mixed Bag* presets pre-select everyone on the shared plates, so most items on a typical group dinner are a one-tap confirm.
 - **Split by share.** Not every shared item is shared evenly, so items can be weighted per person.
 - **Receipt quirks.** Auto-gratuity and service charges go into the tip rather than being treated as a dish, and duplicate lines (`2x Lychee Martini` + `1x Lychee Martini`) are merged.
 
 ## Product and technical decisions
 
-**1. AI does the reading; the organizer makes the call.** Vision models misread receipts, so extraction is treated as a draft that the organizer checks against the photo. When the items don't add up to the receipt subtotal, the app says by how much and explains that individual shares won't sum to the bill. It offers optional fixes but **never blocks sharing**, because the organizer at the table knows things the receipt doesn't. Diners see a matching note on their link, so a mismatch is never silent.
+**1. AI does the reading; the organizer makes the call.** Vision models misread receipts, so extraction is treated as a draft that the organizer checks against the photo. When the items don't add up to the receipt subtotal, the app says by how much and explains that individual shares won't sum to the bill. It then reads the photo a second time, without telling the model what's off, and code compares the two reads to mark the line that explains the gap. It offers optional fixes but **never blocks sharing**, because the organizer at the table knows things the receipt doesn't. Only the organizer sees the warning: diners can't fix a mismatch, so their link leaves it out.
 
 **2. One calculation everywhere, accurate to the cent.** The organizer's view, the review step, and each diner's link all use the same function, so everyone sees the same numbers. Tax and tip are split in proportion to what each person ordered, and amounts are allocated in whole cents. Before that change, roughly 3 in 10 randomized test bills had per-person amounts that missed the receipt total by a cent or so. Now, when every item is assigned and the items match the subtotal, the shares sum exactly to the bill, and a randomized test enforces it.
 

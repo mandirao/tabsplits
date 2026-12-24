@@ -5,6 +5,7 @@
  */
 
 import { toTitleCase } from "../shared/itemName";
+import type { ReceiptReread } from "../shared/findMismatch";
 
 export const RECEIPT_SCAN_PROMPT = `Analyze this restaurant receipt image and extract ALL information in JSON format:
 {
@@ -172,4 +173,54 @@ export function normalizeScanResult(data: any): any {
   }
 
   return data;
+}
+
+/**
+ * The second read, used when a tab's items don't add up to its subtotal. It
+ * copies the receipt line by line and isn't told what the first scan found or
+ * how far off it was: a model that knows the gap tends to invent a line to fill it.
+ */
+export const RECEIPT_REREAD_PROMPT = `Copy this restaurant receipt line by line, from top to bottom, as JSON:
+{
+  "lines": [
+    {"name": "SHORT RIB TACOS", "quantity": 1, "price": 22.00, "under": null},
+    {"name": "ADD GUAC", "quantity": 1, "price": 3.00, "under": "SHORT RIB TACOS"}
+  ],
+  "subtotal": 0.00,
+  "tax": 0.00,
+  "tip": 0.00,
+  "fees": 0.00,
+  "feeLabel": null,
+  "total": 0.00
+}
+
+RULES:
+- One entry for every printed line that has its own price between the header and the subtotal. Go slowly; do not skip small, indented or faint lines
+- Priced add-ons, modifiers, upcharges and substitutions get their OWN entry, with "under" set to the name of the dish they are printed below. Never add their price to the dish. "under" is null for everything else
+- Leave out lines with no price of their own
+- Read each digit as printed. Do NOT change any number to make the math work, and do NOT combine repeated lines
+- "price" is the amount printed for the whole line, already covering "quantity"
+- Discounts and comps are entries with a negative price
+- "subtotal", "tax" and "total" exactly as printed, or 0 if not printed
+- "tip": the dollar amount of a gratuity or service charge the restaurant actually added, otherwise 0. Ignore lists of suggested tips. Do not put it in lines
+- "fees": the dollar amount of bill-wide fees or surcharges, with their printed name in "feeLabel". Do not put them in lines
+
+Return ONLY the JSON object, no additional text.`;
+
+/** Cleans up the second read the same way as the first, so the two can be compared. */
+export function normalizeReread(data: any): ReceiptReread {
+  const lines: any[] = Array.isArray(data?.lines) ? data.lines : [];
+  const addOns = lines
+    .filter(l => typeof l?.under === "string" && l.under.trim())
+    .map(l => ({ name: String(l.name ?? ""), under: String(l.under) }));
+  const { lines: _lines, ...rest } = data ?? {};
+  const out = normalizeScanResult({
+    ...rest,
+    items: lines.map(l => ({ name: String(l?.name ?? "").trim(), quantity: l?.quantity, price: Number(l?.price) || 0 })),
+  });
+  return {
+    items: out.items.map((i: any) => ({ name: i.name, quantity: Math.max(1, Number(i.quantity) || 1), price: money(Number(i.price) || 0) })),
+    subtotal: Number(out.subtotal) || 0,
+    addOns,
+  };
 }

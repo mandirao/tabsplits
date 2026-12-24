@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeScanResult } from "./receiptScan";
+import { normalizeReread, normalizeScanResult } from "./receiptScan";
 
 // Modeled on the real receipt behind the "2.0% tip" report.
 // Subtotal 198.90 includes a 2% district fee; the 22% auto-gratuity
@@ -124,4 +124,23 @@ test("all-caps item and restaurant names come back in Title Case", () => {
   ] });
   assert.deepEqual(out.items.map((i: any) => i.name), ["Riptide", "Snack Plate"]);
   assert.equal(out.restaurantName, "Riptide Taproom");
+});
+
+test("the second read keeps priced add-ons as their own lines, with the dish they're under", () => {
+  const out = normalizeReread({
+    lines: [
+      { name: "SHORT RIB TACOS", quantity: 1, price: 22, under: null },
+      { name: "ADD GUAC", quantity: 1, price: 3, under: "SHORT RIB TACOS" },
+    ],
+    subtotal: 25, tax: 2, tip: 0, fees: 0, feeLabel: null, total: 27,
+  });
+  assert.deepEqual(out, {
+    items: [{ name: "Short Rib Tacos", quantity: 1, price: 22 }, { name: "Add Guac", quantity: 1, price: 3 }],
+    subtotal: 25,
+    addOns: [{ name: "ADD GUAC", under: "SHORT RIB TACOS" }],
+  });
+});
+
+test("an empty or malformed second read doesn't throw", () => {
+  assert.deepEqual(normalizeReread({}), { items: [], subtotal: 0, addOns: [] });
 });

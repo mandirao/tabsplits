@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,7 +45,11 @@ import AssignPersonSheetBody from "@/components/AssignPersonSheetBody";
 import ReceiptSummaryItemRow from "@/components/ReceiptSummaryItemRow";
 import AddItemToPersonSheet from "@/components/AddItemToPersonSheet";
 import ReceiptSummaryTotalsRows from "@/components/ReceiptSummaryTotalsRows";
-import { planFormat, suggestFormat, type DiningFormat } from "@shared/diningFormat";
+import { initialAssignees, planFormat, startsWithEveryone, suggestFormat, type DiningFormat } from "@shared/diningFormat";
+import { addDinersToItem, bulkStart, itemsSharedByAll, walkGroup, walkOrder, walkPosition } from "@shared/assignFlow";
+import { useMismatchFinder } from "@/hooks/useMismatchFinder";
+import MismatchNote from "@/components/MismatchNote";
+import { totalsHint } from "@shared/findMismatch";
 import { loadScanFacts, saveScanFacts, type ScanFacts } from "@/lib/scanFacts";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -102,7 +106,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   useEffect(() => { setFurthestStep(f => Math.max(f, step)); }, [step]);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [diningFormat, setDiningFormat] = useState<DiningFormat | null>(null);
-  const autoAssignApplied = useRef(false);
   const hasInitializedFromReceipt = useRef(false);
   const LAST_STEP = STEP_PILLS.length - 1;
   const selfAddedRef = useRef(false);
@@ -124,13 +127,17 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   const [assignPeople, setAssignPeople] = useState<string[]>([]);
   const [assignedQuantities, setAssignedQuantities] = useState<Record<string, number>>({});
   const [isAssigning, setIsAssigning] = useState(false);
-  // "✓ Assigned to Sam" holds on the button for a beat before the next item slides in.
+  // The message ("Assigned to Sam") holds on the button for a beat before the next item slides in.
   const [justAssigned, setJustAssigned] = useState<string | null>(null);
   const advanceCancelledRef = useRef(false);
   // Sequential auto-advance
   const [autoAdvanceMode, setAutoAdvanceMode] = useState(true);
-  const [autoAssignDone, setAutoAssignDone] = useState(false);
   const [seqProcessed, setSeqProcessed] = useState<Set<string>>(new Set());
+  // Items confirmed or put off in this pass, oldest first, for the sheet's back button.
+  const [seqHistory, setSeqHistory] = useState<string[]>([]);
+  // Diners added after dishes were already split with the whole table: offer to include them.
+  const [lateDiners, setLateDiners] = useState<{ personIds: string[]; itemIds: string[] } | null>(null);
+  const [addingLateDiners, setAddingLateDiners] = useState(false);
 
   // Assign step — full item edit sheet
   // Review step: "+ Add an item to <person>" opens the whole receipt for them.
@@ -188,13 +195,13 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       setWizardShareToken(null);
       setPayerOpen(false);
       setDiningFormat(null);
-      autoAssignApplied.current = false;
       hasInitializedFromReceipt.current = false;
       selfAddedRef.current = false;
       payerSuggestedRef.current = false;
-      setAutoAssignDone(false);
       setAutoAdvanceMode(true);
       setSeqProcessed(new Set());
+      setSeqHistory([]);
+      setLateDiners(null);
       setReviewPersonIdx(0);
       setReviewedIds(new Set());
       setScanFacts(loadScanFacts(initialReceiptId ?? null));
@@ -208,11 +215,20 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     enabled: !!receiptId,
   });
 
-  const { data: items = [], refetch: refetchItems } = useQuery<ReceiptItem[]>({
+  const { data: fetchedItems, refetch: refetchItems } = useQuery<ReceiptItem[]>({
     queryKey: ["/api/receipts", receiptId, "items"],
     queryFn: () => apiRequest(`/api/receipts/${receiptId}/items`, "GET"),
     enabled: !!receiptId,
   });
+
+  // The server returns items in no fixed order, and saving one can move it. Keep
+  // the order they were first seen in, so the list and "4 of 12" hold still.
+  const itemOrder = useRef(new Map<string, number>());
+  const items = useMemo(() => {
+    const order = itemOrder.current;
+    for (const i of fetchedItems ?? []) if (!order.has(i.id)) order.set(i.id, order.size);
+    return [...(fetchedItems ?? [])].sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  }, [fetchedItems]);
 
   const { data: receiptPeople = [], isSuccess: receiptPeopleLoaded } = useQuery<Person[]>({
     queryKey: ["/api/receipts", receiptId, "people"],
@@ -474,9 +490,36 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     onError: (err: any) => toast({ title: "Failed to add person", description: err.message, variant: "destructive" }),
   });
 
+  // Remembers someone who joined after dishes were split with the whole table.
+  // The item open right now is left out: they're selected on it directly.
+  const noteLateDiner = (personId: string) => {
+    const others = receiptPeople.map(p => p.id).filter(id => id !== personId);
+    const itemIds = itemsSharedByAll(items, others).map(i => i.id)
+      .filter(id => !assignSheet?.itemIds.includes(id));
+    setLateDiners(prev => prev
+      ? { ...prev, personIds: [...new Set([...prev.personIds, personId])] }
+      : itemIds.length > 0 ? { personIds: [personId], itemIds } : null);
+  };
+
+  const includeLateDiners = async () => {
+    if (!lateDiners) return;
+    setAddingLateDiners(true);
+    try {
+      await Promise.all(items.filter(i => lateDiners.itemIds.includes(i.id)).map(item =>
+        apiRequest(`/api/items/${item.id}`, "PATCH", addDinersToItem(item, lateDiners.personIds))));
+      setLateDiners(null);
+    } catch (err: any) {
+      toast({ title: "Couldn't update every item", description: err?.message, variant: "destructive" });
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
+      setAddingLateDiners(false);
+    }
+  };
+
   const addExistingToReceipt = async (personId: string) => {
     try {
       await apiRequest(`/api/receipts/${receiptId}/people`, "POST", { personId });
+      noteLateDiner(personId);
       queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
     } catch { toast({ title: "Failed to add diner", variant: "destructive" }); }
   };
@@ -486,6 +529,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     try {
       await apiRequest(`/api/receipts/${receiptId}/people/${personId}`, "DELETE");
       if (payerId === personId) setPayerId(null);
+      setLateDiners(prev => {
+        const personIds = prev?.personIds.filter(id => id !== personId) ?? [];
+        return prev && personIds.length > 0 ? { ...prev, personIds } : null;
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] }),
         queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] }),
@@ -499,6 +546,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // ─── Step 4: Assign ───────────────────────────────────────────────────────
   // Someone added from the assign sheet joins the tab and is selected for the open item.
   const selectAddedDiner = async (personId: string) => {
+    noteLateDiner(personId);
     await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "people"] });
     setAssignPeople(prev => (prev.includes(personId) ? prev : [...prev, personId]));
     setAssignedQuantities(prev => (Object.keys(prev).length > 0 ? { ...prev, [personId]: 1 } : prev));
@@ -516,6 +564,33 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     setAssignPeople(currentAssignment ?? []);
     setAssignedQuantities(qtys);
     setAssignSheet({ label, itemIds });
+  };
+
+  // Opens one item with its saved assignment, or the format's starting selection
+  // (everyone, for food in Family Style). Nothing is saved until it's confirmed.
+  const openItemSheet = (item: ReceiptItem) => openAssignSheet(item.name, [item.id],
+    initialAssignees(item, diningFormat, peopleWithColors.map(p => p.id)),
+    (item.assignedQuantities as Record<string, number>) || {},
+  );
+
+  // Tapping a row on the Assign list: open it, then carry on through what's left.
+  const openItemFromList = (itemId: string) => {
+    const item = items.find(i => i.id === itemId);
+    if (!item) return;
+    setAutoAdvanceMode(true);
+    setSeqProcessed(new Set());
+    setSeqHistory([]);
+    openItemSheet(item);
+  };
+
+  // Tapping a category header: assign what's still open in it, or, when nothing
+  // is, change all of it, starting from who's on it now.
+  const openCategorySheet = (label: string, catItems: ReceiptItem[]) => {
+    const open = catItems.filter(i => !((i.assignedTo as string[]) ?? []).length);
+    const targets = open.length > 0 ? open : catItems;
+    if (targets.length === 1) { openItemFromList(targets[0].id); return; }
+    const start = bulkStart(targets, diningFormat, peopleWithColors.map(p => p.id));
+    openAssignSheet(label, targets.map(i => i.id), start.people, start.quantities);
   };
 
   const saveAssignEdit = useUpdateReceiptItem(receiptId, { quiet: true });
@@ -547,36 +622,91 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     if (await saveAssignment()) setAssignSheet(null);
   };
 
+  // What's still unassigned, in the order the Assign step goes through it.
+  const getSeqItems = (itemList: ReceiptItem[], processed: Set<string>) =>
+    walkOrder(itemList).filter(i => !(i.assignedTo as string[])?.length && !processed.has(i.id));
+
   // Opens the next item in place (no close/reopen), so the sheet can slide the new one in.
   const advanceTo = (processed: Set<string>) => {
     const next = getSeqItems(items, processed)[0];
     if (!next) { setAssignSheet(null); return; }
-    openAssignSheet(next.name, [next.id],
-      (next.assignedTo as string[]) || [],
-      (next.assignedQuantities as Record<string, number>) || {},
-    );
+    openItemSheet(next);
   };
 
   const confirmAssignAndNext = async () => {
     if (!assignSheet || assignPeople.length === 0 || justAssigned) return;
     const ids = assignSheet.itemIds;
     const who = assignPeople.length === peopleWithColors.length && assignPeople.length > 1
-      ? "everyone"
-      : assignPeople.map(pid => firstName(peopleWithColors.find(p => p.id === pid)?.name ?? "")).join(" & ");
+      ? "Assigned to everyone"
+      : "Assigned to " + assignPeople.map(pid => firstName(peopleWithColors.find(p => p.id === pid)?.name ?? "")).join(" & ");
     advanceCancelledRef.current = false;
     if (!(await saveAssignment())) return;
     const processed = new Set([...seqProcessed, ...ids]);
+    await finishItems(ids, processed, who);
+  };
+
+  /** Marks items done, holds the confirmation for a beat, then moves on. */
+  const finishItems = async (ids: string[], processed: Set<string>, message: string) => {
     setSeqProcessed(processed);
-    setJustAssigned(who);
+    setSeqHistory(h => [...h.filter(id => !ids.includes(id)), ...ids]);
+    setJustAssigned(message);
     await new Promise(r => setTimeout(r, 450));
     setJustAssigned(null);
     if (!advanceCancelledRef.current) advanceTo(processed);
   };
 
+  /** The rest of this group's items that would also start with everyone. */
+  const restForEveryone = (() => {
+    if (step !== 4 || !autoAdvanceMode || !diningFormat || assignSheet?.itemIds.length !== 1) return [];
+    const current = items.find(i => i.id === assignSheet.itemIds[0]);
+    if (!current || !startsWithEveryone(current, diningFormat)) return [];
+    return getSeqItems(items, new Set([...seqProcessed, current.id]))
+      .filter(i => startsWithEveryone(i, diningFormat) && walkGroup(i) === walkGroup(current));
+  })();
+
+  // Saves the open item as it's selected, then splits the rest of the group with everyone.
+  const splitRestWithEveryone = async () => {
+    if (!assignSheet || assignPeople.length === 0 || justAssigned || isAssigning) return;
+    const rest = restForEveryone.map(i => i.id);
+    const ids = [...assignSheet.itemIds, ...rest];
+    advanceCancelledRef.current = false;
+    if (!(await saveAssignment())) return;
+    setIsAssigning(true);
+    try {
+      const everyone = peopleWithColors.map(p => p.id);
+      await Promise.all(rest.map(id =>
+        apiRequest(`/api/items/${id}`, "PATCH", { assignedTo: everyone, assignedQuantities: {} })));
+    } catch (err: any) {
+      toast({ title: "Couldn't split every item", description: err?.message, variant: "destructive" });
+      return;
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
+      setIsAssigning(false);
+    }
+    await finishItems(ids, new Set([...seqProcessed, ...ids]), `${ids.length} items assigned`);
+  };
+
+  // Back to the item before this one, showing what was saved for it.
+  const previousItem = items.find(i => i.id === seqHistory[seqHistory.length - 1]);
+  const backToPreviousItem = () => {
+    if (!previousItem || justAssigned || isAssigning) return;
+    setSeqHistory(h => h.slice(0, -1));
+    setSeqProcessed(prev => new Set([...prev].filter(id => id !== previousItem.id)));
+    openItemSheet(previousItem);
+  };
+
+  // "Assign 3 remaining": another pass over whatever has no one on it.
+  const assignRemaining = () => {
+    const next = getSeqItems(items, new Set())[0];
+    if (next) openItemFromList(next.id);
+  };
+
   const skipAndNext = () => {
     if (!assignSheet || justAssigned) return;
-    const processed = new Set([...seqProcessed, ...assignSheet.itemIds]);
+    const ids = assignSheet.itemIds;
+    const processed = new Set([...seqProcessed, ...ids]);
     setSeqProcessed(processed);
+    setSeqHistory(h => [...h.filter(id => !ids.includes(id)), ...ids]);
     advanceTo(processed);
   };
 
@@ -622,6 +752,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
   // Close the assign sheet if its item was deleted or turned into a fee from "Edit item".
   useEffect(() => {
+    setSeqHistory(h => (h.every(id => items.some(i => i.id === id)) ? h : h.filter(id => items.some(i => i.id === id))));
     if (assignSheet && assignSheet.itemIds.some(id => !items.some(i => i.id === id))) setAssignSheet(null);
   }, [assignSheet, items]);
 
@@ -695,45 +826,6 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     savePayerAs(id, venmo);
   };
 
-  // ─── Auto-assign based on dining format ──────────────────────────────────
-  // planFormat (shared/diningFormat.ts) is the same rule the Format step's
-  // preview shows. Items someone has already assigned are left alone.
-  useEffect(() => {
-    if (step !== 4 || !receiptId || !diningFormat) return;
-    if (autoAssignApplied.current) return;
-    if (items.length === 0 || peopleWithColors.length === 0) return;
-    autoAssignApplied.current = true;
-
-    const allIds = peopleWithColors.map(p => p.id);
-    const sharedIds = new Set(planFormat(items, diningFormat).sharedIds);
-    const toAssign = items.filter(i => sharedIds.has(i.id) && !((i.assignedTo as string[]) ?? []).length);
-
-    if (toAssign.length === 0) {
-      setAutoAssignDone(true);
-      return;
-    }
-
-    const run = async () => {
-      try {
-        await Promise.all(
-          toAssign.map(item =>
-            apiRequest(`/api/items/${item.id}`, "PATCH", { assignedTo: allIds, assignedQuantities: {} })
-          )
-        );
-        await queryClient.invalidateQueries({ queryKey: ["/api/receipts", receiptId, "items"] });
-      } catch { /* silent — user can still assign manually */ }
-      finally { setAutoAssignDone(true); }
-    };
-    run();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, receiptId, diningFormat, items.length, peopleWithColors.length]);
-
-  // A different format (after going back from Assign) gets its own auto-assign pass.
-  useEffect(() => {
-    autoAssignApplied.current = false;
-    setAutoAssignDone(false);
-  }, [diningFormat]);
-
   // ─── Format step: pre-select the suggested format ─────────────────────────
   useEffect(() => {
     if (step !== 3 || diningFormat || !receiptId) return;
@@ -744,29 +836,18 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, receiptId, items.length, peopleWithColors.length]);
 
-  // ─── Sequential item order (same category order as the Assign display) ──
-  const CAT_SEQ_ORDER = ["appetizer", "meal", "dessert", "other", "drink"] as const;
-  const getSeqItems = (itemList: ReceiptItem[], processed: Set<string>) => [
-    ...CAT_SEQ_ORDER.flatMap(cat => itemList.filter(i => i.category === cat)),
-    ...itemList.filter(i => !i.category),
-  ].filter(i => !(i.assignedTo as string[])?.length && !processed.has(i.id));
-
   // ─── Auto-advance: open the next unassigned item when no sheet is open ───
   useEffect(() => {
     if (step !== 4 || !autoAdvanceMode || assignSheet) return;
-    // Wait until auto-assign has finished
-    if (!autoAssignDone) return;
+    // The format decides who starts selected, so wait for it to load
+    if (!diningFormat) return;
     if (items.length === 0 || peopleWithColors.length === 0) return;
 
     const seq = getSeqItems(items, seqProcessed);
     if (seq.length === 0) return;
-    const next = seq[0];
-    openAssignSheet(next.name, [next.id],
-      (next.assignedTo as string[]) || [],
-      (next.assignedQuantities as Record<string, number>) || {},
-    );
+    openItemSheet(seq[0]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, autoAdvanceMode, autoAssignDone, diningFormat, items, assignSheet, seqProcessed, peopleWithColors.length]);
+  }, [step, autoAdvanceMode, diningFormat, items, assignSheet, seqProcessed, peopleWithColors.length]);
 
   // Review: keep the current diner's pill in view as the review moves along the row
   const reviewPillsRef = useRef<HTMLDivElement>(null);
@@ -839,6 +920,15 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     SERVICE_CHARGE_TERMS.some(term => i.name.toLowerCase().includes(term))
   );
   const assignedCount = items.filter(i => (i.assignedTo as string[])?.length > 0).length;
+  // Assign step: how many items still need someone (0 elsewhere, or with no diners to pick).
+  const toAssignNow = step === 4 && peopleWithColors.length > 0 ? items.length - assignedCount : 0;
+
+  // Assign sheet: where the open item sits, and whether it starts a new group.
+  const sheetItem = step === 4 && assignSheet?.itemIds.length === 1 ? items.find(i => i.id === assignSheet.itemIds[0]) : undefined;
+  const sheetPosition = sheetItem ? walkPosition(items, sheetItem.id) : null;
+  const GROUP_LABELS = { food: "Food", drinks: "Drinks", other: hasCategoryData ? "Other items" : "Item" };
+  const startsNewGroup = autoAdvanceMode && !!sheetItem && !!previousItem && walkGroup(previousItem) !== walkGroup(sheetItem);
+  const lateDinerNames = (lateDiners?.personIds ?? []).map(id => receiptPeople.find(p => p.id === id)?.name).filter((n): n is string => !!n).map(firstName).join(" & ");
 
   // Review (step 6): uses the tip chosen on step 5 (tipAmt), not receipt.tip,
   // which is still the pre-save value while saveTip is in flight.
@@ -848,6 +938,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
     receiptTip: scanFacts?.receiptTip, printedTotal: scanFacts?.printedTotal,
   });
   const billOk = billLooksRight(billCheck);
+  const itemsOffSubtotal = items.length > 0 && !reconcileItems(items, sub).matches;
   const lowTotalIds = findLowTotals(reviewTotals, peopleWithColors.map(p => p.id));
   const nextUnreviewedIdx = (() => {
     const n = peopleWithColors.length;
@@ -1014,6 +1105,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             receipt={receipt}
             onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })}
             isCategorizing={isCategorizing}
+            scanFacts={scanFacts}
           />
         )}
 
@@ -1024,13 +1116,13 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               id: "family" as DiningFormat,
               icon: Utensils,
               label: "Family Style",
-              description: "All food split equally. People pay for their own drinks.",
+              description: "Food starts split with everyone. You pick who had each drink.",
             },
             {
               id: "courses" as DiningFormat,
               icon: Layers,
               label: "Coursed",
-              description: "Apps & desserts split equally. People pay for their own entrée and drinks.",
+              description: "Apps & desserts start split with everyone. You pick who had each entrée and drink.",
             },
             {
               id: "mixed" as DiningFormat,
@@ -1053,8 +1145,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             });
             const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} & ${parts[parts.length - 1]}` : parts[0];
             return {
-              shared: plan.sharedIds.length > 0 ? `Splits ${plan.sharedIds.length} among everyone` : null,
-              assign: plan.toAssignCount > 0 ? `you assign ${list}` : "nothing left to assign",
+              shared: plan.sharedIds.length > 0 ? `${plan.sharedIds.length} ${plan.sharedIds.length === 1 ? "starts" : "start"} with everyone` : null,
+              assign: plan.toAssignCount > 0 ? `you pick for ${list}` : "just confirm each one",
             };
           };
           return (
@@ -1118,7 +1210,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
             onTab={peopleWithColors}
             allPeople={allPeople}
             adding={addPersonMutation.isPending}
-            onAddNew={(name, phone) => addPersonMutation.mutateAsync({ name, phone })}
+            onAddNew={async (name, phone) => {
+              const person = await addPersonMutation.mutateAsync({ name, phone });
+              noteLateDiner(person.id);
+            }}
             onAddExisting={addExistingToReceipt}
             onRemove={removeFromReceipt}
             itemCountFor={personId => items.filter(i => ((i.assignedTo as string[]) ?? []).includes(personId)).length}
@@ -1143,16 +1238,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     return (
                       <AssignCategorySection key={cat} label={CAT_LABELS[cat]} items={catItems} assigned={catAssigned}
                         peopleWithColors={peopleWithColors} getPersonColor={getPersonColor}
-                        onAssignAll={() => openAssignSheet(CAT_LABELS[cat], catItems.map(i => i.id))}
-                        onAssignItem={(itemId, itemName) => {
-                          const item = items.find(i => i.id === itemId);
-                          setAutoAdvanceMode(true);
-                          setSeqProcessed(new Set());
-                          openAssignSheet(itemName, [itemId],
-                            (item?.assignedTo as string[]) || [],
-                            (item?.assignedQuantities as Record<string, number>) || {},
-                          );
-                        }}
+                        onAssignAll={() => openCategorySheet(CAT_LABELS[cat], catItems)}
+                        onAssignItem={openItemFromList}
                         onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                     );
                   })}
@@ -1161,16 +1248,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     <AssignCategorySection label="Other Items" items={items.filter(i => !i.category)}
                       assigned={items.filter(i => !i.category && (i.assignedTo as string[])?.length > 0).length}
                       peopleWithColors={peopleWithColors} getPersonColor={getPersonColor}
-                      onAssignAll={() => openAssignSheet("Other Items", items.filter(i => !i.category).map(i => i.id))}
-                      onAssignItem={(itemId, itemName) => {
-                        const item = items.find(i => i.id === itemId);
-                        setAutoAdvanceMode(true);
-                        setSeqProcessed(new Set());
-                        openAssignSheet(itemName, [itemId],
-                          (item?.assignedTo as string[]) || [],
-                          (item?.assignedQuantities as Record<string, number>) || {},
-                        );
-                      }}
+                      onAssignAll={() => openCategorySheet("Other Items", items.filter(i => !i.category))}
+                      onAssignItem={openItemFromList}
                       onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                   )}
                 </CardContent>
@@ -1180,16 +1259,8 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                 <CardContent className="p-0">
                   <AssignCategorySection label="All Items" items={items} assigned={assignedCount}
                     peopleWithColors={peopleWithColors} getPersonColor={getPersonColor}
-                    onAssignAll={() => openAssignSheet("All Items", items.map(i => i.id))}
-                    onAssignItem={(itemId, itemName) => {
-                      const item = items.find(i => i.id === itemId);
-                      setAutoAdvanceMode(true);
-                      setSeqProcessed(new Set());
-                      openAssignSheet(itemName, [itemId],
-                        (item?.assignedTo as string[]) || [],
-                        (item?.assignedQuantities as Record<string, number>) || {},
-                      );
-                    }}
+                    onAssignAll={() => openCategorySheet("All Items", items)}
+                    onAssignItem={openItemFromList}
                     onEditItem={(item) => setAssignEditSheet({ id: item.id, name: item.name, quantity: item.quantity ?? 1, price: item.price, category: item.category ?? null, shared: !!item.shared })} />
                 </CardContent>
               </Card>
@@ -1307,6 +1378,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   <ul className="space-y-1 text-xs text-red-800 dark:text-red-200 list-disc pl-4" data-testid="list-bill-problems">
                     {problemLines.map(line => <li key={line}>{line}</li>)}
                   </ul>
+                )}
+                {itemsOffSubtotal && (
+                  <button type="button" onClick={() => goToStep(1)} className="text-sm font-medium text-link" data-testid="button-review-find-mismatch">
+                    Items don't add up to the subtotal. Show me where
+                  </button>
                 )}
                 {unassignedItems.length > 0 && (
                   <div className="flex flex-wrap gap-1.5" data-testid="container-unassigned-items">
@@ -1506,7 +1582,10 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               {receipt && describeSubtotalMismatch(items, receipt.subtotal) && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300" data-testid="note-wizard-share-mismatch">
                   <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-                  <span>{describeSubtotalMismatch(items, receipt.subtotal)}</span>
+                  <span>
+                    {describeSubtotalMismatch(items, receipt.subtotal)}{" "}
+                    <button type="button" className="underline font-medium" onClick={() => goToStep(1)} data-testid="button-share-find-mismatch">Show me where</button>
+                  </span>
                 </div>
               )}
               <ShareTabPanel
@@ -1529,7 +1608,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       </div>
 
       {/* ── Bottom Navigation ── */}
-      <div className="flex-shrink-0 p-4 border-t bg-card flex gap-3">
+      <div className="flex-shrink-0 p-4 border-t bg-card flex flex-wrap gap-3">
         {step > 0 && (
           <Button variant="outline" onClick={() => goToStep(step - 1)} data-testid="button-wizard-back">
             <ArrowLeft className="h-4 w-4" />
@@ -1541,9 +1620,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           </Button>
         )}
         {step > 0 && step < LAST_STEP && (
-          <Button className="flex-1 h-12" onClick={handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
+          <Button className="flex-1 h-12" onClick={toAssignNow > 0 ? assignRemaining : handleNext} disabled={nextDisabled || tipSaving} data-testid="button-wizard-next">
             {tipSaving
               ? <Loader2 className="h-4 w-4 animate-spin" />
+              : toAssignNow > 0
+                ? <>Assign {toAssignNow} remaining</>
               : step === 6 && peopleWithColors.length > 0 && nextUnreviewedIdx !== -1 && peopleWithColors.some((p, i) => i !== reviewPersonIdx && !reviewedIds.has(p.id))
                 ? <span className="truncate">Looks right · next: {firstName(peopleWithColors[nextUnreviewedIdx].name)}</span>
                 : step === 1 && itemsCheck === "match"
@@ -1552,6 +1633,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                     ? <>Continue anyway <ArrowRight className="h-4 w-4 ml-2" /></>
                     : <>Continue <ArrowRight className="h-4 w-4 ml-2" /></>}
           </Button>
+        )}
+        {toAssignNow > 0 && (
+          <button type="button" className="w-full text-sm text-link py-1" onClick={handleNext} data-testid="button-continue-unassigned">
+            Continue without assigning {toAssignNow === 1 ? "it" : "them"}
+          </button>
         )}
         {step === LAST_STEP && (
           <Button className="flex-1 h-12" onClick={handleNext} data-testid="button-wizard-done">
@@ -1564,17 +1650,13 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       <BottomSheet open={!!assignSheet}
         onClose={() => { advanceCancelledRef.current = true; setAssignSheet(null); setAutoAdvanceMode(false); }}
         contentKey={assignSheet?.itemIds.join(",") ?? null}
-        progress={(() => {
-          if (!autoAdvanceMode || assignSheet?.itemIds.length !== 1) return undefined;
-          const currentDone = seqProcessed.has(assignSheet.itemIds[0]);
-          const remaining = getSeqItems(items, new Set([...seqProcessed, ...assignSheet.itemIds])).length;
-          const total = seqProcessed.size + (currentDone ? 0 : 1) + remaining;
-          return total > 0 ? seqProcessed.size / total : undefined;
-        })()}
+        progress={autoAdvanceMode && sheetItem
+          ? walkOrder(items).findIndex(i => i.id === sheetItem.id) / items.length
+          : undefined}
         headerAction={autoAdvanceMode && assignSheet?.itemIds.length === 1 ? (
           <Button variant="ghost" size="sm" className="h-9 px-2 text-sm font-normal text-link" onClick={skipAndNext}
             disabled={isAssigning || !!justAssigned} data-testid="button-skip-item">
-            Skip
+            {(sheetItem?.assignedTo as string[] | undefined)?.length ? "Next" : "Decide later"}
           </Button>
         ) : undefined}
         title={assignSheet?.itemIds.length === 1
@@ -1582,6 +1664,11 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
               const item = items.find(i => i.id === assignSheet.itemIds[0]);
               return (
                 <span>
+                  {sheetPosition && (
+                    <span className="block text-xs font-medium text-muted-foreground tabular-nums mb-0.5" data-testid="text-assign-position">
+                      {GROUP_LABELS[sheetPosition.group]} · {sheetPosition.index} of {sheetPosition.total}
+                    </span>
+                  )}
                   Who had a <strong>{item?.name ?? assignSheet.label}</strong>?
                   {item && (
                     <button type="button" aria-label={`Edit ${item.name}`}
@@ -1606,32 +1693,49 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           if (justAssigned) {
             return (
               <Button className="w-full h-12 pointer-events-none" aria-live="polite" data-testid="button-assign-and-next">
-                <Check className="h-4 w-4 mr-2" /> Assigned to {justAssigned}
+                <Check className="h-4 w-4 mr-2" /> {justAssigned}
               </Button>
             );
           }
 
           if (autoAdvanceMode && isSingle) {
             return (
-              <Button className="w-full h-12" disabled={assignPeople.length === 0 || isAssigning}
-                onClick={confirmAssignAndNext} data-testid="button-assign-and-next">
-                {isAssigning
-                  ? <Loader2 className="h-4 w-4 animate-spin" />
-                  : isLast
-                    ? "Assign and review"
-                    : "Assign and continue"}
-              </Button>
+              <div className="space-y-2">
+                <div className="flex gap-3">
+                  {previousItem && (
+                    <Button variant="outline" className="h-12" onClick={backToPreviousItem} disabled={isAssigning}
+                      aria-label={`Back to ${previousItem.name}`} data-testid="button-assign-back">
+                      <ArrowLeft className="h-4 w-4" />
+                    </Button>
+                  )}
+                  <Button className="flex-1 h-12" disabled={assignPeople.length === 0 || isAssigning}
+                    onClick={confirmAssignAndNext} data-testid="button-assign-and-next">
+                    {isAssigning
+                      ? <Loader2 className="h-4 w-4 animate-spin" />
+                      : isLast
+                        ? "Assign and review"
+                        : "Assign and continue"}
+                  </Button>
+                </div>
+                {restForEveryone.length > 0 && (
+                  <button type="button" className="w-full text-sm text-link py-1.5 disabled:opacity-50"
+                    disabled={assignPeople.length === 0 || isAssigning}
+                    onClick={splitRestWithEveryone} data-testid="button-split-rest">
+                    Assign this, then split the other {restForEveryone.length === 1 ? "one" : restForEveryone.length} with everyone
+                  </button>
+                )}
+              </div>
             );
           }
 
           return (
-            <Button className="w-full h-12" disabled={isAssigning}
+            <Button className="w-full h-12" disabled={isAssigning || (!isSingle && assignPeople.length === 0)}
               variant={assignPeople.length === 0 ? "outline" : "default"}
               onClick={confirmAssign} data-testid="button-confirm-assign">
               {isAssigning
                 ? <Loader2 className="h-4 w-4 animate-spin" />
                 : assignPeople.length === 0
-                  ? "Leave unassigned"
+                  ? isSingle ? "Leave unassigned" : "Pick who had these"
                   : `Assign to ${assignPeople.length === peopleWithColors.length && assignPeople.length > 0 ? "everyone" : `${assignPeople.length} person${assignPeople.length !== 1 ? "s" : ""}`}`}
             </Button>
           );
@@ -1656,11 +1760,24 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
           );
         })()}>
         <div className="space-y-4 pb-2">
+          {startsNewGroup && sheetItem && (
+            <p className="text-sm font-medium rounded-md bg-primary/10 text-foreground px-3 py-2" data-testid="text-new-group">
+              {walkGroup(sheetItem) === "drinks" ? "Now drinks: who had each one?" : walkGroup(sheetItem) === "food" ? "Now the food" : "Now the other items"}
+            </p>
+          )}
           {/* ── Bulk item meta: category + price per item ── */}
           {assignSheet && assignSheet.itemIds.length > 1 && (() => {
             const sheetItems = assignSheet.itemIds.map(id => items.find(i => i.id === id)).filter(Boolean) as ReceiptItem[];
+            const { mixed } = bulkStart(sheetItems, diningFormat, peopleWithColors.map(p => p.id));
+            const replaces = mixed && sheetItems.some(i => ((i.assignedTo as string[]) ?? []).length > 0);
             // Bulk: list each item with its quantity and price
             return (
+              <>
+              {replaces && (
+                <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="text-bulk-replaces">
+                  These are assigned to different people. Whoever you pick replaces them on all {sheetItems.length}.
+                </p>
+              )}
               <div className="space-y-1 rounded-md border border-border overflow-hidden">
                 {sheetItems.map((item, idx) => {
                   const totalPrice = getItemLineTotal(item);
@@ -1676,6 +1793,7 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
                   );
                 })}
               </div>
+              </>
             );
           })()}
 
@@ -1860,6 +1978,26 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
       </AlertDialog>
 
       {/* Leaving the review with a known problem: allowed, but never silently. */}
+      {/* Someone joined after dishes were split with the whole table (asked once you leave the Diners step) */}
+      <AlertDialog open={!!lateDiners && step !== 2 && lateDinerNames !== ""} onOpenChange={(open) => !open && !addingLateDiners && setLateDiners(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Add {lateDinerNames} to the {lateDiners?.itemIds.length === 1 ? "item" : `${lateDiners?.itemIds.length} items`} everyone shared?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {lateDiners?.itemIds.length === 1 ? "It was" : "They were"} split before {lateDinerNames} joined the tab: {items.filter(i => lateDiners?.itemIds.includes(i.id)).map(i => i.name).join(", ")}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={addingLateDiners} data-testid="button-late-diner-no">No, leave as is</AlertDialogCancel>
+            <AlertDialogAction disabled={addingLateDiners} onClick={(e) => { e.preventDefault(); includeLateDiners(); }} data-testid="button-late-diner-yes">
+              {addingLateDiners ? <Loader2 className="h-4 w-4 animate-spin" /> : `Add ${lateDinerNames}`}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={billWarningOpen} onOpenChange={setBillWarningOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1938,12 +2076,14 @@ export default function ReceiptWizard({ open, onClose, initialReceiptId }: Recei
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
-function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing }: {
+function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing, scanFacts }: {
   receiptId: string;
   items: ReceiptItem[];
   receipt: Receipt | undefined;
   onEditItem: (item: ReceiptItem) => void;
   isCategorizing: boolean;
+  /** Set when the receipt was scanned in this session. */
+  scanFacts: ScanFacts | null;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -1990,6 +2130,32 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
 
   const gap = Math.abs(recon.difference);
 
+  // Off by something: read the photo again and mark the line that's behind it.
+  // Runs by itself once after a scan; otherwise from the button.
+  const finder = useMismatchFinder(receiptId, receipt, items);
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (autoChecked.current || !scanFacts || !finder.canCheck || finder.checked || sub <= 0) return;
+    autoChecked.current = true;
+    finder.check();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanFacts, finder.canCheck, finder.checked, sub]);
+
+  const hint = totalsHint(itemsTotal, sub, fees + (parseFloat(receipt?.tax ?? "0") || 0) + (scanFacts?.receiptTip ?? 0), scanFacts?.printedTotal);
+  const findingCount = finder.result?.findings.length ?? 0;
+  const finderStatus = finder.checking
+    ? "Checking the photo line by line…"
+    : findingCount > 0
+      ? finder.result!.explained
+        ? `Found it. ${findingCount === 1 ? "The line is" : "The lines are"} marked below.`
+        : `${findingCount === 1 ? "One line looks" : `${findingCount} lines look`} different on the receipt. Check ${findingCount === 1 ? "it" : "them"} below.`
+      : hint === "items-right"
+        ? "Your items agree with the receipt's printed total, so the subtotal was probably misread."
+        : [
+            finder.checked ? "A second read of the photo matched your items." : finder.failed ? "Couldn't check the photo." : null,
+            hint === "subtotal-right" ? "The subtotal agrees with the printed total, so look for an item that's off." : null,
+          ].filter(Boolean).join(" ") || null;
+
   return (
     <div className="px-4 pb-4 space-y-4">
       {/* Totals check: the one thing to confirm on this step, pinned at the top */}
@@ -2021,8 +2187,18 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
               <p className="text-xs text-amber-700 dark:text-amber-300 tabular-nums">
                 Items ${itemsTotal.toFixed(2)} · receipt subtotal ${sub.toFixed(2)}
               </p>
+              {finderStatus && (
+                <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-amber-900 dark:text-amber-100" aria-live="polite" data-testid="text-mismatch-status">
+                  {finder.checking && <Loader2 className="h-3 w-3 animate-spin flex-shrink-0" />}
+                  {finderStatus}
+                </p>
+              )}
             </div>
-            {recon.difference < 0 && !showAdd && (
+            {finder.canCheck && !finder.checked && !finder.checking ? (
+              <Button size="sm" className="flex-shrink-0 h-8" onClick={finder.check} data-testid="button-find-mismatch">
+                {finder.failed ? "Try again" : "Find it"}
+              </Button>
+            ) : recon.difference < 0 && !showAdd && !finder.checking && findingCount === 0 && (
               <Button size="sm" variant="outline" className="flex-shrink-0 h-8" onClick={openAddItem} data-testid="button-add-missing-item-top">
                 <Plus className="h-3.5 w-3.5 mr-1" /> Add item
               </Button>
@@ -2030,6 +2206,11 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
           </div>
         )}
       </div>
+
+      {/* Off lines that aren't one of the items below: the subtotal, or something the scan missed */}
+      {finder.otherFindings.map((f, i) => (
+        <MismatchNote key={`${f.kind}-${i}`} finding={f} onApply={finder.apply} disabled={finder.applying} />
+      ))}
 
       {/* Categorizing banner */}
       {isCategorizing && (
@@ -2047,7 +2228,8 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
         const CAT_ORDER_LOCAL = ["appetizer", "meal", "dessert", "other", "drink", "__none__"] as const;
 
         const renderItemRow = (item: ReceiptItem) => (
-          <div key={item.id} className="flex items-center">
+          <div key={item.id}>
+          <div className="flex items-center">
             {/* Name + price, edit pencil inline next to the title */}
             <div className="flex-1 min-w-0 px-4 py-3">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -2099,6 +2281,12 @@ function ReviewItemsStep({ receiptId, items, receipt, onEditItem, isCategorizing
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          {finder.findingsFor(item.id).map((f, i) => (
+            <div key={i} className="px-4 pb-3">
+              <MismatchNote finding={f} onApply={finder.apply} disabled={finder.applying} />
+            </div>
+          ))}
           </div>
         );
 
