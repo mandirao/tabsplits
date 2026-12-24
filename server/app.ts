@@ -29,6 +29,7 @@ export async function createApp(): Promise<{ app: express.Express; server: Serve
 
   // Trust the hosting platform's reverse proxy so secure cookies work in production
   app.set("trust proxy", 1);
+  app.disable("x-powered-by");
 
   app.use(express.json({
     limit: '10mb',
@@ -76,9 +77,10 @@ export async function createApp(): Promise<{ app: express.Express; server: Serve
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-
     console.error(err);
+    // Client errors (e.g. malformed JSON) keep their explanation; server errors
+    // get a generic message so internal error text never reaches the browser.
+    const message = status < 500 && err.message ? err.message : "Something went wrong. Please try again.";
     res.status(status).json({ message });
   });
 

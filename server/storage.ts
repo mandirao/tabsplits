@@ -31,6 +31,7 @@ export interface IStorage {
   setUserResetToken(userId: string, token: string, expiry: Date): Promise<void>;
   getUserByResetToken(token: string): Promise<User | undefined>;
   updateUserPassword(userId: string, passwordHash: string): Promise<void>;
+  deleteUserSessions(userId: string): Promise<void>;
 
   // Receipt operations
   createReceipt(receipt: InsertReceipt): Promise<Receipt>;
@@ -47,6 +48,7 @@ export interface IStorage {
   createReceiptItem(item: InsertReceiptItem): Promise<ReceiptItem>;
   getReceiptItem(id: string): Promise<ReceiptItem | undefined>;
   getReceiptItems(receiptId: string): Promise<ReceiptItem[]>;
+  countReceiptItems(receiptId: string): Promise<number>;
   updateReceiptItem(id: string, item: Partial<InsertReceiptItem>): Promise<ReceiptItem>;
   deleteReceiptItem(id: string): Promise<void>;
   clearReceiptItems(receiptId: string): Promise<void>;
@@ -103,6 +105,11 @@ export class DatabaseStorage implements IStorage {
 
   async updateUserPassword(userId: string, passwordHash: string): Promise<void> {
     await db.update(users).set({ passwordHash, resetToken: null, resetTokenExpiry: null }).where(eq(users.id, userId));
+  }
+
+  /** Signs a user out on every device: drops their rows from connect-pg-simple's session table. */
+  async deleteUserSessions(userId: string): Promise<void> {
+    await db.execute(sql`DELETE FROM "session" WHERE sess->>'userId' = ${userId}`);
   }
 
   // Receipt operations
@@ -185,6 +192,14 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(receiptItems)
       .where(eq(receiptItems.receiptId, receiptId));
+  }
+
+  async countReceiptItems(receiptId: string): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(receiptItems)
+      .where(eq(receiptItems.receiptId, receiptId));
+    return row?.count ?? 0;
   }
 
   async updateReceiptItem(id: string, item: Partial<InsertReceiptItem>): Promise<ReceiptItem> {

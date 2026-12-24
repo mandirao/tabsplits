@@ -130,7 +130,6 @@ export default function ScanReceiptPage() {
         image: base64Image
       });
 
-      console.log("Vision API Response:", response);
       
       if (!response.items || response.items.length === 0) {
         const receipt = await apiRequest("/api/receipts", "POST", {
